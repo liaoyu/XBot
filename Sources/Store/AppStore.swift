@@ -862,17 +862,30 @@ final class AppStore: ObservableObject {
 
     func refreshModels() async {
         guard let client, connection.isReady else { return }
-        do {
-            let models = try await client.listModels()
-            if Task.isCancelled { return }
-            availableModels = models
-            if let selectedModel, !availableModels.contains(selectedModel) {
-                if let match = availableModels.first(where: { $0.id == selectedModel.id }) {
-                    self.selectedModel = match
+        let extraRetries = 2
+        for attempt in 0...extraRetries {
+            do {
+                let models = try await client.listModels()
+                if Task.isCancelled { return }
+                if !models.isEmpty || attempt == extraRetries {
+                    applyModels(models)
+                    return
                 }
+            } catch {
+                if Task.isCancelled || Self.isCancellation(error) { return }
+                if attempt == extraRetries { return }
             }
-        } catch {
-            if Task.isCancelled || Self.isCancellation(error) { return }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard connection.isReady else { return }
+        }
+    }
+
+    private func applyModels(_ models: [OCModel]) {
+        availableModels = models
+        if let selectedModel, !availableModels.contains(selectedModel) {
+            if let match = availableModels.first(where: { $0.id == selectedModel.id }) {
+                self.selectedModel = match
+            }
         }
     }
 
