@@ -28,7 +28,6 @@ struct ContentView: View {
         .animation(nil, value: store.railWidth)
         .frame(minWidth: 920, minHeight: 560)
         .ignoresSafeArea(.container, edges: .top)
-        .hoverHintHost()
         .background(WindowConfigurator())
         .overlay(alignment: .top) {
             if let notice = store.noticeMessage {
@@ -125,7 +124,8 @@ struct ContentView: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .hoverHint(help)
+        .tooltip(help)
+        .accessibilityLabel(help)
     }
 
     private var sessionMenu: some View {
@@ -165,6 +165,7 @@ struct ContentView: View {
                     }
                 }
                 .frame(maxHeight: 320)
+                .smoothDiscreteWheel()
                 Divider().padding(.vertical, 4)
                 Button {
                     confirmClearSessions = true
@@ -308,8 +309,64 @@ struct WindowDragArea: NSViewRepresentable {
 }
 
 final class WindowDragNSView: NSView {
+    private var clickMonitor: Any?
+
     override var mouseDownCanMoveWindow: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        removeMonitor()
+        guard window != nil else { return }
+        clickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
+            self?.handleDoubleClick(event)
+            return event
+        }
+    }
+
+    deinit {
+        removeMonitor()
+    }
+
+    private func removeMonitor() {
+        if let clickMonitor {
+            NSEvent.removeMonitor(clickMonitor)
+            self.clickMonitor = nil
+        }
+    }
+
+    private func handleDoubleClick(_ event: NSEvent) {
+        guard event.clickCount == 2,
+              let window,
+              event.window === window else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(point), !isInteractiveHit(at: event.locationInWindow, in: window) else {
+            return
+        }
+        switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+        case "Minimize":
+            window.miniaturize(nil)
+        case "None":
+            break
+        default:
+            window.performZoom(nil)
+        }
+    }
+
+    private func isInteractiveHit(at windowPoint: NSPoint, in window: NSWindow) -> Bool {
+        guard let hit = window.contentView?.hitTest(windowPoint) else { return false }
+        var current: NSView? = hit
+        while let view = current {
+            if view is NSControl || view is NSTextView { return true }
+            let name = NSStringFromClass(type(of: view))
+            if name.localizedCaseInsensitiveContains("button")
+                || name.localizedCaseInsensitiveContains("textfield") {
+                return true
+            }
+            current = view.superview
+        }
+        return false
+    }
 }
 
 private struct SidebarResizeHandle: View {

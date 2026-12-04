@@ -82,7 +82,6 @@ private struct JumpToBottomButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .hoverHint("回到底部", edge: .top)
     }
 }
 
@@ -855,11 +854,9 @@ private final class ChatNSScrollView: NSScrollView {
         if abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) || !event.momentumPhase.isEmpty {
             lastVerticalScroll = CACurrentMediaTime()
         }
-        if Self.isDiscreteWheel(event) {
-            smoothScroll(by: -event.scrollingDeltaY * Self.wheelLineHeight)
-            return
-        }
-        stopSmoothScroll()
+        wheelSmoother.scrollView = self
+        if wheelSmoother.handle(event) { return }
+        wheelSmoother.stop()
         super.scrollWheel(with: event)
     }
 
@@ -870,65 +867,10 @@ private final class ChatNSScrollView: NSScrollView {
         }
     }
 
-    /// AppKit jumps a whole step per mouse-wheel notch; trackpads already deliver per-frame deltas.
-    private static func isDiscreteWheel(_ event: NSEvent) -> Bool {
-        !event.hasPreciseScrollingDeltas
-            && event.phase.isEmpty
-            && event.momentumPhase.isEmpty
-            && event.scrollingDeltaY != 0
-            && abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX)
-    }
-
-    private static let wheelLineHeight: CGFloat = 40
-    private static let smoothTimeConstant: CFTimeInterval = 0.06
-
-    private var smoothTargetY: CGFloat?
-    private var smoothLink: CADisplayLink?
-    private var smoothLastTime: CFTimeInterval = 0
-
-    private var maxScrollY: CGFloat {
-        max((documentView?.bounds.height ?? 0) - contentView.bounds.height, 0)
-    }
-
-    private func smoothScroll(by delta: CGFloat) {
-        let base = smoothTargetY ?? contentView.bounds.origin.y
-        smoothTargetY = min(max(base + delta, 0), maxScrollY)
-        guard smoothLink == nil else { return }
-        let link = displayLink(target: self, selector: #selector(stepSmoothScroll(_:)))
-        link.add(to: .main, forMode: .common)
-        smoothLink = link
-        smoothLastTime = CACurrentMediaTime()
-    }
-
-    @objc private func stepSmoothScroll(_ link: CADisplayLink) {
-        guard let target = smoothTargetY else {
-            stopSmoothScroll()
-            return
-        }
-        let now = CACurrentMediaTime()
-        let dt = min(max(now - smoothLastTime, 1.0 / 240), 0.05)
-        smoothLastTime = now
-
-        let clip = contentView
-        let scale = window?.backingScaleFactor ?? 2
-        let current = clip.bounds.origin.y
-        let goal = (min(max(target, 0), maxScrollY) * scale).rounded() / scale
-        let progress = CGFloat(1 - exp(-dt / Self.smoothTimeConstant))
-        var next = ((current + (goal - current) * progress) * scale).rounded() / scale
-        if next == current || abs(goal - next) < 0.5 {
-            next = goal
-        }
-        clip.setBoundsOrigin(NSPoint(x: clip.bounds.origin.x, y: next))
-        reflectScrolledClipView(clip)
-        if next == goal {
-            stopSmoothScroll()
-        }
-    }
+    private let wheelSmoother = VerticalWheelSmoother()
 
     func stopSmoothScroll() {
-        smoothLink?.invalidate()
-        smoothLink = nil
-        smoothTargetY = nil
+        wheelSmoother.stop()
     }
 
     /// Hit-testing the whole SwiftUI document is expensive, and while scrolling AppKit does it
@@ -1297,7 +1239,7 @@ private struct CopyButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .hoverHint(copied ? "已复制" : "复制")
+        .tooltip(copied ? "已复制" : "复制")
     }
 }
 

@@ -42,6 +42,12 @@ struct XBotApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    override init() {
+        super.init()
+        // Milliseconds. AppKit default is ~1000; must be set before the tooltip manager starts.
+        UserDefaults.standard.set(200, forKey: "NSInitialToolTipDelay")
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = false
         NSApp.setActivationPolicy(.regular)

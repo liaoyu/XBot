@@ -248,6 +248,7 @@ struct SettingsView: View {
                 .padding(6)
             }
             .scrollIndicators(.never)
+            .smoothDiscreteWheel()
             .onAppear {
                 highlightedID = selectedID
                 proxy.scrollTo(selectedID, anchor: .center)

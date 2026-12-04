@@ -33,6 +33,7 @@ struct BotPicker: View {
                 .padding(.bottom, 12)
             }
             .scrollIndicators(.hidden)
+            .smoothDiscreteWheel()
             footer
         }
         .frame(width: store.railWidth)
@@ -96,8 +97,7 @@ struct BotPicker: View {
         HStack {
             circleButton(
                 symbol: store.appearance.symbol,
-                help: "外观：\(store.appearance.label)",
-                edge: .top
+                help: "外观：\(store.appearance.label)"
             ) {
                 showingAppearance.toggle()
             }
@@ -105,7 +105,7 @@ struct BotPicker: View {
                 appearanceMenu
             }
             Spacer()
-            circleButton(symbol: "gearshape", help: "设置", edge: .top) {
+            circleButton(symbol: "gearshape", help: "设置") {
                 openSettings()
             }
         }
@@ -156,7 +156,6 @@ struct BotPicker: View {
     private func circleButton(
         symbol: String,
         help: String,
-        edge: HoverHintEdge = .bottom,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -167,7 +166,8 @@ struct BotPicker: View {
                 .background(Theme.selected, in: Circle())
         }
         .buttonStyle(.plain)
-        .hoverHint(help, edge: edge)
+        .tooltip(help)
+        .accessibilityLabel(help)
     }
 }
 

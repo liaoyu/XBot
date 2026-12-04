@@ -44,7 +44,8 @@ struct ComposerView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!store.connection.isReady)
-                .hoverHint("添加图片或文件", edge: .top)
+                .tooltip("添加图片或文件")
+                .accessibilityLabel("添加图片或文件")
 
                 ComposerTextField(
                     text: store.composerBinding,
@@ -80,7 +81,8 @@ struct ComposerView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(!canSend)
-                    .hoverHint("发送", edge: .top)
+                    .tooltip("发送")
+                    .accessibilityLabel("发送")
                 }
             }
         }

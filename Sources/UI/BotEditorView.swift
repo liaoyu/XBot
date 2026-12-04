@@ -160,8 +160,10 @@ struct BotEditorView: View {
                     TextEditor(text: $draftText)
                         .font(Theme.bodyFont)
                         .scrollContentBackground(.hidden)
+                        .scrollIndicators(.automatic)
                         .foregroundStyle(Theme.text)
                         .padding(4)
+                        .background(AutohidingScrollers())
 
                     if draftText.isEmpty {
                         Text(files.isEmpty ? "直接写资料，或拖入 .md / .txt" : "这份资料还是空的")
@@ -173,6 +175,7 @@ struct BotEditorView: View {
                             .allowsHitTesting(false)
                     }
                 }
+                .smoothDiscreteWheel()
             }
             .padding(8)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -282,5 +285,69 @@ struct BotEditorView: View {
             }
         }
         return true
+    }
+}
+
+/// SwiftUI `TextEditor` keeps a legacy scroller gutter even when the text fits.
+private struct AutohidingScrollers: NSViewRepresentable {
+    func makeNSView(context: Context) -> AutohidingScrollersView {
+        AutohidingScrollersView()
+    }
+
+    func updateNSView(_ nsView: AutohidingScrollersView, context: Context) {
+        nsView.apply()
+    }
+}
+
+private final class AutohidingScrollersView: NSView {
+    override var isOpaque: Bool { false }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        apply()
+    }
+
+    override func layout() {
+        super.layout()
+        apply()
+    }
+
+    func apply() {
+        guard let scroll = nearestScrollView() else { return }
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.verticalScrollElasticity = .automatic
+    }
+
+    private func nearestScrollView() -> NSScrollView? {
+        guard let root = window?.contentView else { return nil }
+        let probe = convert(NSPoint(x: bounds.midX, y: bounds.midY), to: nil)
+        var best: NSScrollView?
+        var bestArea = CGFloat.greatestFiniteMagnitude
+        collect(from: root, probe: probe, best: &best, bestArea: &bestArea)
+        return best
+    }
+
+    private func collect(
+        from view: NSView,
+        probe: NSPoint,
+        best: inout NSScrollView?,
+        bestArea: inout CGFloat
+    ) {
+        if let scroll = view as? NSScrollView {
+            let frame = scroll.convert(scroll.bounds, to: nil)
+            if frame.contains(probe) {
+                let area = frame.width * frame.height
+                if area < bestArea {
+                    bestArea = area
+                    best = scroll
+                }
+            }
+        }
+        for child in view.subviews {
+            collect(from: child, probe: probe, best: &best, bestArea: &bestArea)
+        }
     }
 }
