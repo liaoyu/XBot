@@ -126,9 +126,13 @@ enum ChatLogicTests {
     static func eventSessionFieldsReadNestedPayloads() throws {
         try expectEqual(ChatLogic.eventSessionID(from: ["sessionID": "s1"]), "s1")
         try expectEqual(ChatLogic.eventSessionID(from: ["session": ["id": "s2", "title": "Hello"]]), "s2")
+        try expectEqual(ChatLogic.eventSessionID(from: ["form": ["id": "frm_1", "sessionID": "s4"]]), "s4")
         try expectEqual(ChatLogic.eventSessionTitle(from: ["title": "  Named  "]), "Named")
         try expectEqual(ChatLogic.eventSessionTitle(from: ["info": ["id": "s3", "title": "From info"]]), "From info")
         try expectNil(ChatLogic.eventSessionTitle(from: ["title": "   "]))
+        try expectEqual(ChatLogic.eventFormID(from: ["id": "frm_1", "sessionID": "s4"]), "frm_1")
+        try expectEqual(ChatLogic.eventFormID(from: ["form": ["id": "frm_2", "sessionID": "s5"]]), "frm_2")
+        try expectNil(ChatLogic.eventFormID(from: ["id": "ses_1"]))
     }
 
     static func renamingUpdatesMatchingSessionTitle() throws {
@@ -375,5 +379,54 @@ enum ChatLogicTests {
 
         let monday = date(2026, 12, 7, 10, 0)
         try expectEqual(ChatLogic.recentTimeLabel(date(2026, 12, 4, 9, 5), now: monday, calendar: calendar), "12月4日")
+    }
+
+    static func collapseHidesQuestionTools() throws {
+        let items = [
+            ChatItem(
+                id: "q1",
+                kind: .assistant(
+                    text: "",
+                    tools: [ToolItem(id: "t1", name: "question", status: "running")],
+                    thinking: "",
+                    incomplete: true
+                )
+            ),
+            ChatItem(id: "a1", kind: .assistant(text: "done", tools: [], thinking: "", incomplete: false)),
+        ]
+        let collapsed = ChatLogic.collapseExecutions(items)
+        try expectEqual(collapsed.count, 1)
+        guard case .assistant(let text, let tools, _, _) = collapsed[0].kind else {
+            throw TestFailure(description: "expected answer without question tool")
+        }
+        try expectEqual(text, "done")
+        try expect(tools.isEmpty)
+    }
+
+    static func visibleMessagesHidesQuestionDraftWhileWaiting() throws {
+        let form = OCForm(
+            id: "frm_1",
+            sessionID: "s1",
+            title: "Question",
+            fields: [OCFormField(key: "q1", title: "选一个", options: [OCFormOption(value: "a", label: "A")])]
+        )
+        let chat = BotChat(
+            messages: [ChatItem(id: "u1", kind: .user("go"))],
+            draftTools: [ToolItem(id: "t1", name: "question", status: "running")],
+            isSending: true,
+            showWorking: true,
+            pendingForm: form
+        )
+        let visible = ChatLogic.visibleMessages(from: chat)
+        try expectEqual(visible.map(\.id), ["u1"])
+    }
+
+    static func sidebarPreviewPrefersPendingForm() throws {
+        let form = OCForm(id: "frm_1", sessionID: "s1", title: "Question", fields: [])
+        let waiting = BotChat(isSending: true, pendingForm: form)
+        try expectEqual(ChatLogic.sidebarPreview(from: waiting, stored: "旧预览"), "等待回答")
+        try expectEqual(ChatLogic.sidebarPreview(from: BotChat(isSending: true), stored: "旧预览"), "思考中")
+        try expectEqual(ChatLogic.sidebarPreview(from: BotChat(), stored: "你好"), "你好")
+        try expectEqual(ChatLogic.sidebarPreview(from: BotChat(), stored: "  "), "还没有消息")
     }
 }

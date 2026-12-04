@@ -28,6 +28,7 @@ struct ChatView: View {
                     followDraft: store.isSending,
                     draftStamp: store.draftText.count + store.draftTools.count,
                     jumpToken: jumpToBottomToken,
+                    scrollLocked: store.hasPendingForm,
                     onJumpVisibilityChange: { visible in
                         withAnimation(.easeOut(duration: 0.18)) {
                             showJumpToBottom = visible
@@ -46,7 +47,7 @@ struct ChatView: View {
                     .frame(maxWidth: .infinity)
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    if showJumpToBottom {
+                    if showJumpToBottom && !store.hasPendingForm {
                         JumpToBottomButton {
                             jumpToBottomToken += 1
                         }
@@ -112,7 +113,7 @@ private struct MessageRow: View, Equatable {
         case .assistant(let text, let tools, let thinking, let incomplete):
             VStack(alignment: .leading, spacing: 10) {
                 if showWorking, text.isEmpty, tools.isEmpty, thinking.isEmpty {
-                    Text("正在想")
+                    Text("思考中")
                         .font(.system(.callout, design: .serif))
                         .foregroundStyle(Theme.textMuted)
                         .frame(minHeight: 24, alignment: .leading)
@@ -560,6 +561,7 @@ private struct ChatScroll<Content: View>: NSViewRepresentable {
     var followDraft: Bool
     var draftStamp: Int
     var jumpToken: Int
+    var scrollLocked: Bool
     var onJumpVisibilityChange: (Bool) -> Void
     @ViewBuilder var content: Content
     @EnvironmentObject private var store: AppStore
@@ -619,6 +621,12 @@ private struct ChatScroll<Content: View>: NSViewRepresentable {
     func updateNSView(_ scroll: ChatNSScrollView, context: Context) {
         guard let document = context.coordinator.document else { return }
         context.coordinator.onJumpVisibilityChange = onJumpVisibilityChange
+        scroll.scrollLocked = scrollLocked
+        scroll.hasVerticalScroller = !scrollLocked
+        scroll.verticalScrollElasticity = scrollLocked ? .none : .allowed
+        if scrollLocked {
+            scroll.stopSmoothScroll()
+        }
         document.controller.rootView = wrapped(content, heightSink: document.heightSink)
         let switched = context.coordinator.lastConversationKey != conversationKey
         let jump = context.coordinator.lastBottomKey != bottomKey
@@ -810,6 +818,7 @@ private final class ChatNSScrollView: NSScrollView {
     weak var document: ChatDocumentView?
     var onUserScroll: (() -> Void)?
     var onTile: (() -> Void)?
+    var scrollLocked = false
     private var lastWidth: CGFloat = 0
 
     override func tile() {
@@ -850,6 +859,7 @@ private final class ChatNSScrollView: NSScrollView {
     override func invalidateRestorableState() {}
 
     override func scrollWheel(with event: NSEvent) {
+        if scrollLocked { return }
         onUserScroll?()
         if abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) || !event.momentumPhase.isEmpty {
             lastVerticalScroll = CACurrentMediaTime()

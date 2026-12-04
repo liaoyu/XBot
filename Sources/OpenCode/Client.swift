@@ -116,7 +116,11 @@ actor OpenCodeClient {
     }
 
     func deleteSession(sessionID: String) async throws {
-        try await sendEmpty("api/session/\(sessionID)", method: "DELETE")
+        do {
+            try await sendEmpty("api/session/\(sessionID)", method: "DELETE")
+        } catch let error as OpenCodeError where error.isNotFound {
+            return
+        }
     }
 
     func updateSessionTitle(sessionID: String, title: String) async throws {
@@ -145,6 +149,24 @@ actor OpenCodeClient {
             "api/session/\(sessionID)/permission/\(requestID)/reply",
             body: ["decision": decision]
         )
+    }
+
+    func listForms(sessionID: String) async throws -> [OCForm] {
+        let data = try await rawGet("api/session/\(sessionID)/form")
+        let root = JSONValue.object(data) ?? [:]
+        let rows = root["data"] as? [[String: Any]] ?? []
+        return rows.compactMap(FormParsing.form(from:))
+    }
+
+    func replyForm(sessionID: String, formID: String, answer: [String: Any]) async throws {
+        try await postEmpty(
+            "api/session/\(sessionID)/form/\(formID)/reply",
+            body: ["answer": answer]
+        )
+    }
+
+    func cancelForm(sessionID: String, formID: String) async throws {
+        try await sendEmpty("api/session/\(sessionID)/form/\(formID)", method: "DELETE")
     }
 
     private func makeURL(_ path: String, query: [String: String] = [:]) throws -> URL {
@@ -189,7 +211,7 @@ actor OpenCodeClient {
     }
 
     private func sendEmpty(_ path: String, method: String, body: [String: Any]? = nil) async throws {
-        var request = URLRequest(url: endpoint.url.appending(path: path))
+        var request = URLRequest(url: try makeURL(path))
         request.httpMethod = method
         request.setValue(endpoint.basicAuthHeader, forHTTPHeaderField: "Authorization")
         if let body {

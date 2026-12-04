@@ -11,6 +11,8 @@ public struct BotChat: Equatable {
     public var composer = ""
     public var draftAttachments: [ChatAttachment] = []
     public var sendingSessionID: String?
+    public var pendingForm: OCForm?
+    public var prefersNewConversation = false
 
     public init(
         sessions: [OCSession] = [],
@@ -22,7 +24,9 @@ public struct BotChat: Equatable {
         showWorking: Bool = false,
         composer: String = "",
         draftAttachments: [ChatAttachment] = [],
-        sendingSessionID: String? = nil
+        sendingSessionID: String? = nil,
+        pendingForm: OCForm? = nil,
+        prefersNewConversation: Bool = false
     ) {
         self.sessions = sessions
         self.sessionID = sessionID
@@ -34,6 +38,8 @@ public struct BotChat: Equatable {
         self.composer = composer
         self.draftAttachments = draftAttachments
         self.sendingSessionID = sendingSessionID
+        self.pendingForm = pendingForm
+        self.prefersNewConversation = prefersNewConversation
     }
 }
 
@@ -41,12 +47,14 @@ public enum ChatLogic {
     public static func visibleMessages(from chat: BotChat) -> [ChatItem] {
         var items = collapseExecutions(chat.messages)
         if chat.isSending {
-            let hasDraft = !chat.draftText.isEmpty || !chat.draftTools.isEmpty || chat.showWorking
+            let tools = visibleTools(chat.draftTools)
+            let waitingOnForm = chat.pendingForm != nil
+            let hasDraft = !chat.draftText.isEmpty || !tools.isEmpty || (chat.showWorking && !waitingOnForm)
             if hasDraft {
                 items.append(
                     ChatItem(
                         id: "draft",
-                        kind: .assistant(text: chat.draftText, tools: chat.draftTools, thinking: "", incomplete: true)
+                        kind: .assistant(text: chat.draftText, tools: tools, thinking: "", incomplete: true)
                     )
                 )
             }
@@ -67,12 +75,21 @@ public enum ChatLogic {
             var foldID: String?
 
             for item in pending {
-                guard case .assistant(let text, let itemTools, _, let itemIncomplete) = item.kind else { continue }
-                incomplete = incomplete || itemIncomplete
+                guard case .assistant(let text, let rawTools, _, let itemIncomplete) = item.kind else { continue }
+                let itemTools = visibleTools(rawTools)
                 if itemTools.isEmpty {
-                    answers.append(item)
+                    if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        answers.append(
+                            ChatItem(
+                                id: item.id,
+                                kind: .assistant(text: text, tools: [], thinking: "", incomplete: false),
+                                attachments: item.attachments
+                            )
+                        )
+                    }
                     continue
                 }
+                incomplete = incomplete || itemIncomplete || hasRunningTools(itemTools)
                 if foldID == nil { foldID = item.id }
                 tools.append(contentsOf: itemTools)
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -128,8 +145,16 @@ public enum ChatLogic {
         }
     }
 
+    public static func isQuestionTool(_ tool: ToolItem) -> Bool {
+        tool.name == "question"
+    }
+
+    public static func visibleTools(_ tools: [ToolItem]) -> [ToolItem] {
+        tools.filter { !isQuestionTool($0) }
+    }
+
     public static func hasRunningTools(_ tools: [ToolItem]) -> Bool {
-        tools.contains { isRunningToolStatus($0.status) }
+        visibleTools(tools).contains { isRunningToolStatus($0.status) }
     }
 
     public static func executionFailed(_ tools: [ToolItem]) -> Bool {
@@ -385,7 +410,25 @@ public enum ChatLogic {
         if let nested = data["info"] as? [String: Any], let value = nested["id"] as? String, !value.isEmpty {
             return value
         }
+        if let nested = data["form"] as? [String: Any], let value = nested["sessionID"] as? String, !value.isEmpty {
+            return value
+        }
         return nil
+    }
+
+    public static func eventFormID(from data: [String: Any]) -> String? {
+        if let value = data["id"] as? String, value.hasPrefix("frm_"), !value.isEmpty { return value }
+        if let nested = data["form"] as? [String: Any], let value = nested["id"] as? String, !value.isEmpty {
+            return value
+        }
+        return nil
+    }
+
+    public static func sidebarPreview(from chat: BotChat, stored: String?) -> String {
+        if chat.pendingForm != nil { return "等待回答" }
+        if chat.isSending { return "思考中" }
+        let text = stored?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return text.isEmpty ? "还没有消息" : text
     }
 
     public static func eventSessionTitle(from data: [String: Any]) -> String? {

@@ -14,6 +14,12 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 header
                 main
+                    .overlay(alignment: .bottom) {
+                        if let form = store.pendingForm {
+                            questionOverlay(form)
+                        }
+                    }
+                    .animation(.easeOut(duration: 0.18), value: store.pendingForm?.id)
                 ComposerView()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -112,6 +118,25 @@ struct ContentView: View {
         case .ready:
             ChatView()
         }
+    }
+
+    private func questionOverlay(_ form: OCForm) -> some View {
+        ZStack(alignment: .bottom) {
+            Theme.bg.opacity(0.72)
+                .contentShape(Rectangle())
+            QuestionCard(
+                form: form,
+                onSubmit: { draft in
+                    await store.submitForm(form, draft: draft)
+                },
+                onDismiss: {
+                    Task { await store.dismissForm(form) }
+                }
+            )
+            .padding(.horizontal, 28)
+            .padding(.bottom, 8)
+        }
+        .transition(.opacity)
     }
 
     private func headerIconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {

@@ -63,6 +63,8 @@ final class AppStore: ObservableObject {
     var draftAttachments: [ChatAttachment] { currentChat.draftAttachments }
     var isSending: Bool { currentChat.isSending }
     var showWorking: Bool { currentChat.showWorking }
+    var pendingForm: OCForm? { currentChat.pendingForm }
+    var hasPendingForm: Bool { pendingForm != nil }
 
     var composerBinding: Binding<String> {
         Binding(
@@ -83,9 +85,7 @@ final class AppStore: ObservableObject {
     }
 
     func preview(for bot: Bot) -> String {
-        if isBusy(bot) { return "思考中" }
-        let text = botPreviews[bot.id]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return text.isEmpty ? "还没有消息" : text
+        ChatLogic.sidebarPreview(from: chats[bot.id] ?? BotChat(), stored: botPreviews[bot.id])
     }
 
     func setRailWidth(_ width: CGFloat) {
@@ -175,10 +175,12 @@ final class AppStore: ObservableObject {
         editorBot = BotStore.draftBot(name: "新助手")
     }
 
-    func saveBot(_ bot: Bot) {
+    func saveBot(_ bot: Bot, agents: String? = nil) {
         let isNew = !bots.contains { $0.id == bot.id }
         if isNew {
-            BotStore.writeSkeleton(for: bot, agents: BotStore.defaultAgents(name: bot.name))
+            BotStore.writeSkeleton(for: bot, agents: agents ?? BotStore.defaultAgents(name: bot.name))
+        } else if let agents {
+            BotStore.saveAgents(agents, for: bot)
         }
         var next = bots
         if let index = next.firstIndex(where: { $0.id == bot.id }) {
@@ -214,21 +216,31 @@ final class AppStore: ObservableObject {
     }
 
     func deleteBot(_ bot: Bot) {
+        let directory = bot.directoryPath
+        var sessionIDs = Set(BotStore.loadSessionIDs(bot))
+        if let chat = chats[bot.id] {
+            sessionIDs.formUnion(chat.sessions.map(\.id))
+            if let sid = chat.sessionID { sessionIDs.insert(sid) }
+            if let sid = chat.sendingSessionID { sessionIDs.insert(sid) }
+        }
+        workingTasks[bot.id]?.cancel()
+        workingTasks[bot.id] = nil
         BotStore.delete(bot)
         bots.removeAll { $0.id == bot.id }
         bots = Self.ranked(bots)
         BotStore.save(bots)
         chats[bot.id] = nil
-        workingTasks[bot.id]?.cancel()
-        workingTasks[bot.id] = nil
         loadGenerations[bot.id] = nil
         sessionOwners = sessionOwners.filter { $0.value != bot.id }
         if selectedBotID == bot.id {
             selectedBotID = bots.first?.id
         }
-        if let id = selectedBotID {
-            let token = bumpLoad(id)
-            Task { await refreshSessions(for: id, token: token) }
+        let nextID = selectedBotID
+        Task {
+            await purgeOpenCodeSessions(ids: Array(sessionIDs), directory: directory)
+            if let nextID {
+                await refreshSessions(for: nextID, token: bumpLoad(nextID))
+            }
         }
     }
 
@@ -258,8 +270,11 @@ final class AppStore: ObservableObject {
             for session in mine {
                 sessionOwners[session.id] = botID
             }
+            let keepBlank = chats[botID]?.prefersNewConversation == true
+                && chats[botID]?.sessionID == nil
+                && chats[botID]?.isSending != true
             let currentID = chats[botID]?.sessionID
-            let selected = mine.first(where: { $0.id == currentID }) ?? mine.first
+            let selected = keepBlank ? nil : (mine.first(where: { $0.id == currentID }) ?? mine.first)
             let sendingThis = chats[botID]?.isSending == true
                 && chats[botID]?.sendingSessionID == selected?.id
             var loaded: [ChatItem] = []
@@ -272,10 +287,23 @@ final class AppStore: ObservableObject {
             }
             mutateChat(botID: botID) { chat in
                 chat.sessions = mine
+                if chat.prefersNewConversation, chat.sessionID == nil {
+                    return
+                }
+                if let current = chat.sessionID, mine.contains(where: { $0.id == current }) == false {
+                    return
+                }
                 chat.sessionID = selected?.id
+                if chat.pendingForm?.sessionID != selected?.id {
+                    chat.pendingForm = nil
+                }
                 if !sendingThis {
                     applyLoadedMessages(&chat, items: loaded, sessionID: selected?.id, running: running)
                 }
+            }
+            if let selected {
+                await loadPendingForm(botID: botID, sessionID: selected.id)
+                guard token == loadGenerations[botID] else { return }
             }
             updatePreview(for: botID)
             if let selected, let updated = selected.updatedAt {
@@ -294,8 +322,12 @@ final class AppStore: ObservableObject {
         let keepDraft = currentChat.isSending && currentChat.sendingSessionID == session.id
         mutateChat(botID: botID) { chat in
             chat.sessionID = session.id
+            chat.prefersNewConversation = false
             if !chat.sessions.contains(where: { $0.id == session.id }) {
                 chat.sessions.insert(session, at: 0)
+            }
+            if chat.pendingForm?.sessionID != session.id {
+                chat.pendingForm = nil
             }
             if !keepDraft {
                 chat.draftText = ""
@@ -305,6 +337,8 @@ final class AppStore: ObservableObject {
         }
         if !keepDraft {
             Task { await loadMessages(for: botID, sessionID: session.id) }
+        } else {
+            Task { await loadPendingForm(botID: botID, sessionID: session.id) }
         }
         updatePreview(for: botID)
     }
@@ -319,44 +353,22 @@ final class AppStore: ObservableObject {
     }
 
     private func startNewConversation() async {
-        guard let bot = selectedBot, let client else { return }
-        let previousID = chats[bot.id]?.sendingSessionID ?? chats[bot.id]?.sessionID
-        if chats[bot.id]?.isSending == true, let previousID {
-            try? await client.interrupt(sessionID: previousID)
-            workingTasks[bot.id]?.cancel()
+        guard let bot = selectedBot else { return }
+        _ = bumpLoad(bot.id)
+        workingTasks[bot.id]?.cancel()
+        mutateChat(botID: bot.id) { chat in
+            chat.sessionID = nil
+            chat.messages = []
+            chat.draftText = ""
+            chat.draftTools = []
+            chat.isSending = false
+            chat.showWorking = false
+            chat.sendingSessionID = nil
+            chat.pendingForm = nil
+            chat.prefersNewConversation = true
         }
-
-        do {
-            let session = try await client.createSession(
-                directory: bot.directoryPath,
-                title: nil,
-                model: selectedModel
-            )
-            rememberSession(session.id, botID: bot.id)
-            mutateChat(botID: bot.id) { chat in
-                chat.sessionID = session.id
-                if chat.sessions.contains(where: { $0.id == session.id }) {
-                    chat.sessions = chat.sessions.map { $0.id == session.id ? session : $0 }
-                } else {
-                    chat.sessions.insert(session, at: 0)
-                }
-                chat.messages = []
-                chat.draftText = ""
-                chat.draftTools = []
-                chat.isSending = false
-                chat.showWorking = false
-                chat.sendingSessionID = nil
-            }
-            setPreview("", for: bot.id)
-            touch(bot.id, at: Date())
-        } catch {
-            mutateChat(botID: bot.id) { chat in
-                chat.isSending = false
-                chat.showWorking = false
-                chat.sendingSessionID = nil
-            }
-            errorMessage = error.localizedDescription
-        }
+        setPreview("", for: bot.id)
+        touch(bot.id, at: Date())
     }
 
     private var isBlankConversation: Bool {
@@ -399,6 +411,7 @@ final class AppStore: ObservableObject {
                 chat.isSending = false
                 chat.showWorking = false
                 chat.sendingSessionID = nil
+                chat.pendingForm = nil
             }
         }
         if wasCurrent {
@@ -421,32 +434,55 @@ final class AppStore: ObservableObject {
             try? await client.interrupt(sessionID: sid)
             workingTasks[botID]?.cancel()
         }
+        var removed: Set<String> = []
         var firstError: String?
         for session in sessions {
             do {
                 try await client.deleteSession(sessionID: session.id)
                 forgetSession(session.id, botID: botID)
+                removed.insert(session.id)
             } catch {
                 if firstError == nil {
                     firstError = error.localizedDescription
                 }
             }
         }
+        var remaining: [OCSession] = []
         mutateChat(botID: botID) { chat in
-            chat.sessions = []
-            chat.sessionID = nil
-            chat.messages = []
-            chat.draftText = ""
-            chat.draftTools = []
-            chat.isSending = false
-            chat.showWorking = false
-            chat.sendingSessionID = nil
+            chat.sessions.removeAll { removed.contains($0.id) }
+            remaining = chat.sessions
+            let currentGone = chat.sessionID.map(removed.contains) == true
+            if remaining.isEmpty {
+                chat.sessionID = nil
+                chat.messages = []
+                chat.draftText = ""
+                chat.draftTools = []
+                chat.isSending = false
+                chat.showWorking = false
+                chat.sendingSessionID = nil
+                chat.pendingForm = nil
+            } else if currentGone {
+                chat.sessionID = remaining.first?.id
+                chat.messages = []
+                chat.draftText = ""
+                chat.draftTools = []
+                chat.isSending = false
+                chat.showWorking = false
+                chat.sendingSessionID = nil
+                chat.pendingForm = nil
+            }
         }
-        setPreview("", for: botID)
         if let firstError {
             errorMessage = firstError
         }
-        await startNewConversation()
+        if remaining.isEmpty {
+            setPreview("", for: botID)
+            await startNewConversation()
+        } else if let next = remaining.first {
+            selectSession(next)
+        } else {
+            updatePreview(for: botID)
+        }
     }
 
     func refreshPreviews(applyDefaultSelection: Bool = false) async {
@@ -502,7 +538,7 @@ final class AppStore: ObservableObject {
         let text = currentChat.composer.trimmingCharacters(in: .whitespacesAndNewlines)
         let files = currentChat.draftAttachments
         guard !text.isEmpty || !files.isEmpty, let client, let bot = selectedBot else { return }
-        guard chats[bot.id]?.isSending != true else { return }
+        guard chats[bot.id]?.isSending != true, chats[bot.id]?.pendingForm == nil else { return }
         clearComposerDraft()
         errorMessage = nil
 
@@ -571,7 +607,7 @@ final class AppStore: ObservableObject {
 
     @discardableResult
     func pasteClipboardAttachments() -> Bool {
-        guard connection.isReady else { return false }
+        guard connection.isReady, !hasPendingForm else { return false }
         let board = NSPasteboard.general
         let fileURLs = clipboardFileURLs(from: board)
         if !fileURLs.isEmpty {
@@ -593,10 +629,11 @@ final class AppStore: ObservableObject {
     }
 
     private func ensureSession(client: OpenCodeClient, bot: Bot, title: String) async throws -> String {
-        if let existing = chats[bot.id]?.sessionID ?? chats[bot.id]?.sessions.first?.id {
+        if let existing = chats[bot.id]?.sessionID {
             rememberSession(existing, botID: bot.id)
             mutateChat(botID: bot.id) { chat in
                 chat.sessionID = existing
+                chat.prefersNewConversation = false
             }
             healPlaceholderTitle(botID: bot.id, sessionID: existing)
             mutateChat(botID: bot.id) { chat in
@@ -612,7 +649,13 @@ final class AppStore: ObservableObject {
         rememberSession(session.id, botID: bot.id)
         mutateChat(botID: bot.id) { chat in
             chat.sessionID = session.id
-            chat.sessions = ChatLogic.adoptingTitle([session], id: session.id, proposed: title)
+            chat.prefersNewConversation = false
+            if chat.sessions.contains(where: { $0.id == session.id }) {
+                chat.sessions = chat.sessions.map { $0.id == session.id ? session : $0 }
+            } else {
+                chat.sessions.insert(session, at: 0)
+            }
+            chat.sessions = ChatLogic.adoptingTitle(chat.sessions, id: session.id, proposed: title)
         }
         return session.id
     }
@@ -661,6 +704,9 @@ final class AppStore: ObservableObject {
         guard let client, let botID = selectedBotID else { return }
         let sessionID = currentChat.sendingSessionID ?? currentChat.sessionID
         guard let sessionID else { return }
+        if let form = chats[botID]?.pendingForm {
+            try? await client.cancelForm(sessionID: form.sessionID, formID: form.id)
+        }
         try? await client.interrupt(sessionID: sessionID)
         workingTasks[botID]?.cancel()
         mutateChat(botID: botID) { chat in
@@ -669,8 +715,9 @@ final class AppStore: ObservableObject {
             chat.draftText = ""
             chat.draftTools = []
             chat.sendingSessionID = nil
+            chat.pendingForm = nil
         }
-        await loadMessages(for: botID, sessionID: sessionID)
+        await loadMessages(for: botID, sessionID: sessionID, resumeIfActive: false)
         updatePreview(for: botID)
     }
 
@@ -686,6 +733,9 @@ final class AppStore: ObservableObject {
                 guard chat.sessionID == sessionID else { return }
                 if chat.isSending, chat.sendingSessionID == sessionID { return }
                 applyLoadedMessages(&chat, items: items, sessionID: sessionID, running: running)
+            }
+            if resumeIfActive {
+                await loadPendingForm(botID: botID, sessionID: sessionID)
             }
             healPlaceholderTitle(botID: botID, sessionID: sessionID, items: items)
         } catch {
@@ -743,7 +793,7 @@ final class AppStore: ObservableObject {
             guard let self else { return }
             self.mutateChat(botID: botID) { chat in
                 guard chat.isSending, chat.sendingSessionID == sessionID,
-                      chat.draftText.isEmpty, chat.draftTools.isEmpty else { return }
+                      chat.draftText.isEmpty, chat.draftTools.isEmpty, chat.pendingForm == nil else { return }
                 chat.showWorking = true
             }
         }
@@ -754,9 +804,35 @@ final class AppStore: ObservableObject {
             guard !chat.isSending || chat.sendingSessionID != sessionID else { return }
             chat.isSending = true
             chat.sendingSessionID = sessionID
-            if chat.sessionID == sessionID, chat.draftText.isEmpty, chat.draftTools.isEmpty {
+            if chat.sessionID == sessionID, chat.draftText.isEmpty, chat.draftTools.isEmpty, chat.pendingForm == nil {
                 chat.showWorking = true
             }
+        }
+    }
+
+    func submitForm(_ form: OCForm, draft: FormDraft) async {
+        guard let client, FormParsing.canSubmit(form, draft: draft) else { return }
+        errorMessage = nil
+        do {
+            try await client.replyForm(
+                sessionID: form.sessionID,
+                formID: form.id,
+                answer: FormParsing.answerPayload(form, draft: draft)
+            )
+            clearPendingForm(form)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func dismissForm(_ form: OCForm) async {
+        guard let client else { return }
+        errorMessage = nil
+        do {
+            try await client.cancelForm(sessionID: form.sessionID, formID: form.id)
+            clearPendingForm(form)
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -766,6 +842,25 @@ final class AppStore: ObservableObject {
                let requestID = data["id"] as? String {
                 Task { try? await self.client?.replyPermission(sessionID: sessionID, requestID: requestID) }
             }
+            return
+        }
+
+        if type == "form.created" {
+            if let form = FormParsing.form(from: data) {
+                adoptForm(form)
+            }
+            return
+        }
+
+        if type == "form.replied" || type == "form.cancelled" {
+            if let formID = ChatLogic.eventFormID(from: data) {
+                clearPendingForm(id: formID, sessionID: ChatLogic.eventSessionID(from: data))
+            }
+            return
+        }
+
+        if type == "session.deleted" {
+            applyRemoteSessionDeleted(data)
             return
         }
 
@@ -846,6 +941,9 @@ final class AppStore: ObservableObject {
                         if chat.sessionID == sessionID {
                             chat.draftText = ""
                             chat.draftTools = []
+                            chat.pendingForm = nil
+                        } else if chat.pendingForm?.sessionID == sessionID {
+                            chat.pendingForm = nil
                         }
                     }
                 }
@@ -948,6 +1046,53 @@ final class AppStore: ObservableObject {
         let next = (loadGenerations[botID] ?? 0) + 1
         loadGenerations[botID] = next
         return next
+    }
+
+    private func loadPendingForm(botID: UUID, sessionID: String) async {
+        guard let client else { return }
+        do {
+            let forms = try await client.listForms(sessionID: sessionID)
+            mutateChat(botID: botID) { chat in
+                guard chat.sessionID == sessionID else { return }
+                if let form = forms.first {
+                    chat.pendingForm = form
+                    chat.showWorking = false
+                    if !chat.isSending {
+                        chat.isSending = true
+                        chat.sendingSessionID = sessionID
+                    }
+                } else if chat.pendingForm?.sessionID == sessionID {
+                    chat.pendingForm = nil
+                }
+            }
+        } catch {
+            return
+        }
+    }
+
+    private func adoptForm(_ form: OCForm) {
+        guard let botID = owner(for: form.sessionID) else { return }
+        rememberSession(form.sessionID, botID: botID)
+        mutateChat(botID: botID) { chat in
+            guard chat.sessionID == form.sessionID else { return }
+            chat.pendingForm = form
+            chat.showWorking = false
+            chat.isSending = true
+            chat.sendingSessionID = form.sessionID
+        }
+    }
+
+    private func clearPendingForm(_ form: OCForm) {
+        clearPendingForm(id: form.id, sessionID: form.sessionID)
+    }
+
+    private func clearPendingForm(id: String, sessionID: String?) {
+        let botID = sessionID.flatMap { owner(for: $0) } ?? selectedBotID
+        guard let botID else { return }
+        mutateChat(botID: botID) { chat in
+            guard chat.pendingForm?.id == id else { return }
+            chat.pendingForm = nil
+        }
     }
 
     private func healPlaceholderTitle(botID: UUID, sessionID: String, items: [ChatItem] = []) {
@@ -1087,6 +1232,53 @@ final class AppStore: ObservableObject {
         sessionOwners[sessionID] = nil
         if let bot = bots.first(where: { $0.id == botID }) {
             BotStore.forgetSession(sessionID, in: bot)
+        }
+    }
+
+    private func applyRemoteSessionDeleted(_ data: [String: Any]) {
+        guard let sessionID = ChatLogic.eventSessionID(from: data) ?? data["sessionID"] as? String,
+              let botID = owner(for: sessionID) else {
+            return
+        }
+        forgetSession(sessionID, botID: botID)
+        if currentChat.sendingSessionID == sessionID {
+            workingTasks[botID]?.cancel()
+        }
+        var remaining: [OCSession] = []
+        var wasCurrent = false
+        mutateChat(botID: botID) { chat in
+            wasCurrent = chat.sessionID == sessionID
+            chat.sessions.removeAll { $0.id == sessionID }
+            remaining = chat.sessions
+            if chat.sendingSessionID == sessionID {
+                chat.isSending = false
+                chat.showWorking = false
+                chat.sendingSessionID = nil
+            }
+            if chat.sessionID == sessionID {
+                chat.sessionID = remaining.first?.id
+                chat.messages = []
+                chat.draftText = ""
+                chat.draftTools = []
+                chat.pendingForm = nil
+            }
+        }
+        if wasCurrent, let next = remaining.first {
+            selectSession(next)
+        } else {
+            updatePreview(for: botID)
+        }
+    }
+
+    private func purgeOpenCodeSessions(ids: [String], directory: String) async {
+        guard let client else { return }
+        var targets = Set(ids.filter { !$0.isEmpty })
+        if !directory.isEmpty {
+            let listed = (try? await client.listSessions(directory: directory)) ?? []
+            targets.formUnion(listed.map(\.id))
+        }
+        for sessionID in targets {
+            try? await client.deleteSession(sessionID: sessionID)
         }
     }
 

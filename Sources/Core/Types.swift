@@ -276,6 +276,111 @@ public struct ChatItem: Identifiable, Equatable {
     }
 }
 
+public struct OCForm: Identifiable, Equatable {
+    public var id: String
+    public var sessionID: String
+    public var title: String
+    public var fields: [OCFormField]
+
+    public init(id: String, sessionID: String, title: String, fields: [OCFormField]) {
+        self.id = id
+        self.sessionID = sessionID
+        self.title = title
+        self.fields = fields
+    }
+}
+
+public struct OCFormField: Identifiable, Equatable {
+    public var key: String
+    public var type: String
+    public var title: String
+    public var description: String
+    public var required: Bool
+    public var hidden: Bool
+    public var placeholder: String
+    public var options: [OCFormOption]
+    public var custom: Bool
+    public var minItems: Int
+    public var maxItems: Int?
+    public var defaultString: String?
+    public var defaultStrings: [String]
+    public var defaultBool: Bool?
+
+    public var id: String { key }
+
+    public var isMultiselect: Bool { type == "multiselect" }
+    public var isBoolean: Bool { type == "boolean" }
+    public var isChoice: Bool { !options.isEmpty && !isMultiselect && !isBoolean }
+
+    public init(
+        key: String,
+        type: String = "string",
+        title: String = "",
+        description: String = "",
+        required: Bool = false,
+        hidden: Bool = false,
+        placeholder: String = "",
+        options: [OCFormOption] = [],
+        custom: Bool = false,
+        minItems: Int = 0,
+        maxItems: Int? = nil,
+        defaultString: String? = nil,
+        defaultStrings: [String] = [],
+        defaultBool: Bool? = nil
+    ) {
+        self.key = key
+        self.type = type
+        self.title = title
+        self.description = description
+        self.required = required
+        self.hidden = hidden
+        self.placeholder = placeholder
+        self.options = options
+        self.custom = custom
+        self.minItems = minItems
+        self.maxItems = maxItems
+        self.defaultString = defaultString
+        self.defaultStrings = defaultStrings
+        self.defaultBool = defaultBool
+    }
+}
+
+public struct OCFormOption: Identifiable, Equatable {
+    public var value: String
+    public var label: String
+    public var description: String
+
+    public var id: String { value }
+
+    public init(value: String, label: String, description: String = "") {
+        self.value = value
+        self.label = label
+        self.description = description
+    }
+}
+
+public struct FormDraft: Equatable {
+    public var choice: [String: String]
+    public var custom: [String: String]
+    public var flags: [String: Bool]
+    public var multi: [String: [String]]
+    public var text: [String: String]
+
+    public init(
+        choice: [String: String] = [:],
+        custom: [String: String] = [:],
+        flags: [String: Bool] = [:],
+        multi: [String: [String]] = [:],
+        text: [String: String] = [:]
+    ) {
+        self.choice = choice
+        self.custom = custom
+        self.flags = flags
+        self.multi = multi
+        self.text = text
+    }
+}
+
 public struct ToolItem: Identifiable, Equatable {
     public var id: String
     public var name: String

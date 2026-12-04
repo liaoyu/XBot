@@ -81,7 +81,7 @@ enum BotStore {
         do {
             let data = try Data(contentsOf: indexURL)
             let bots = try decoder.decode([Bot].self, from: data)
-            bots.forEach(migrateAgentsIfNeeded)
+            bots.forEach(ensureAgents)
             return bots
         } catch {
             NSLog("XBot: failed to load bot index: \(error.localizedDescription)")
@@ -149,11 +149,19 @@ enum BotStore {
         """
     }
 
-    static func migrateAgentsIfNeeded(_ bot: Bot) {
-        let current = (try? String(contentsOf: bot.agentsURL, encoding: .utf8)) ?? ""
-        let expected = defaultAgents(name: bot.name)
-        guard current != expected else { return }
-        try? expected.write(to: bot.agentsURL, atomically: true, encoding: .utf8)
+    static func loadAgents(_ bot: Bot) -> String {
+        (try? String(contentsOf: bot.agentsURL, encoding: .utf8))
+            ?? defaultAgents(name: bot.name)
+    }
+
+    static func saveAgents(_ text: String, for bot: Bot) {
+        try? FileManager.default.createDirectory(at: bot.directoryURL, withIntermediateDirectories: true)
+        try? text.write(to: bot.agentsURL, atomically: true, encoding: .utf8)
+    }
+
+    static func ensureAgents(_ bot: Bot) {
+        guard !FileManager.default.fileExists(atPath: bot.agentsURL.path) else { return }
+        saveAgents(defaultAgents(name: bot.name), for: bot)
     }
 
     static func knowledgeFiles(_ bot: Bot) -> [KnowledgeFile] {

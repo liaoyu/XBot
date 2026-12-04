@@ -11,6 +11,7 @@ struct ComposerView: View {
 
     private var canSend: Bool {
         store.connection.isReady
+            && !store.hasPendingForm
             && (
                 !store.currentChat.composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     || !store.draftAttachments.isEmpty
@@ -43,14 +44,14 @@ struct ComposerView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(!store.connection.isReady)
+                .disabled(!store.connection.isReady || store.hasPendingForm)
                 .tooltip("添加图片或文件")
                 .accessibilityLabel("添加图片或文件")
 
                 ComposerTextField(
                     text: store.composerBinding,
                     placeholder: "给\(store.selectedBot?.name ?? "助手")发消息",
-                    enabled: store.connection.isReady,
+                    enabled: store.connection.isReady && !store.hasPendingForm,
                     focusToken: focusToken,
                     onSubmit: { Task { await store.send() } },
                     onPasteAttachments: { store.pasteClipboardAttachments() }
@@ -105,10 +106,17 @@ struct ComposerView: View {
         .onChange(of: store.selectedBotID) { _, _ in
             focusComposer()
         }
+        .onChange(of: store.selectedSessionID) { _, _ in
+            focusComposer()
+        }
         .onChange(of: store.connection.isReady) { _, ready in
             if ready { focusComposer() }
         }
+        .onChange(of: store.hasPendingForm) { _, pending in
+            if !pending { focusComposer() }
+        }
         .onDrop(of: Self.dropTypes, isTargeted: $dropping) { providers in
+            guard !store.hasPendingForm else { return false }
             Task { await ingest(providers) }
             return true
         }
@@ -140,11 +148,12 @@ struct ComposerView: View {
     private static let dropTypes: [UTType] = [.fileURL, .image, .png, .jpeg, .tiff, .gif, .webP]
 
     private func focusComposer() {
-        guard store.connection.isReady, !store.isSending else { return }
+        guard store.connection.isReady, !store.isSending, !store.hasPendingForm else { return }
         focusToken += 1
     }
 
     private func ingest(_ providers: [NSItemProvider]) async {
+        guard !store.hasPendingForm else { return }
         var urls: [URL] = []
         var images: [NSImage] = []
         for provider in providers {
@@ -254,8 +263,9 @@ private struct ComposerTextField: NSViewRepresentable {
         Coordinator(self)
     }
 
-    func makeNSView(context: Context) -> ComposerNSTextView {
-        let view = ComposerNSTextView()
+    func makeNSView(context: Context) -> ComposerHost {
+        let host = ComposerHost()
+        let view = host.editor
         view.delegate = context.coordinator
         view.drawsBackground = false
         view.backgroundColor = .clear
@@ -264,7 +274,7 @@ private struct ComposerTextField: NSViewRepresentable {
         view.isHorizontallyResizable = false
         view.isVerticallyResizable = true
         view.autoresizingMask = [.width]
-        view.textContainerInset = .zero
+        view.textContainerInset = NSSize(width: 0, height: 2)
         view.textContainer?.lineFragmentPadding = 0
         view.textContainer?.widthTracksTextView = true
         view.textContainer?.heightTracksTextView = false
@@ -284,11 +294,12 @@ private struct ComposerTextField: NSViewRepresentable {
         view.onSubmit = { [weak coordinator = context.coordinator] in
             coordinator?.parent.onSubmit()
         }
-        return view
+        return host
     }
 
-    func updateNSView(_ view: ComposerNSTextView, context: Context) {
+    func updateNSView(_ host: ComposerHost, context: Context) {
         context.coordinator.parent = self
+        let view = host.editor
         view.isEditable = enabled
         view.isSelectable = true
         view.placeholder = placeholder
@@ -306,17 +317,18 @@ private struct ComposerTextField: NSViewRepresentable {
                 view.window?.makeFirstResponder(view)
             }
         }
+        host.syncEditorSize()
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: ComposerNSTextView, context: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: ComposerHost, context: Context) -> CGSize? {
         let width = proposal.width ?? nsView.bounds.width
         guard width > 1 else {
             return CGSize(width: width, height: 22)
         }
         // Measuring off-view: resizing the live text container on every probe forces a relayout and redraw.
         let coordinator = context.coordinator
-        let marked = nsView.hasMarkedText()
-        let text = nsView.string
+        let marked = nsView.editor.hasMarkedText()
+        let text = nsView.editor.string
         if !marked {
             if coordinator.measuredText != text {
                 coordinator.measuredText = text
@@ -326,7 +338,7 @@ private struct ComposerTextField: NSViewRepresentable {
                 return CGSize(width: width, height: height)
             }
         }
-        let height = Self.measure(nsView.attributedString(), width: width)
+        let height = Self.measure(nsView.editor.attributedString(), width: width)
         if !marked {
             coordinator.measuredHeights[width] = height
         }
@@ -342,7 +354,7 @@ private struct ComposerTextField: NSViewRepresentable {
         storage.addLayoutManager(layout)
         layout.ensureLayout(for: container)
         let used = max(layout.usedRect(for: container).maxY, layout.extraLineFragmentRect.maxY)
-        return min(max(ceil(used), 22), 110)
+        return min(max(ceil(used + 4), 22), 110)
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
@@ -358,6 +370,81 @@ private struct ComposerTextField: NSViewRepresentable {
         func textDidChange(_ notification: Notification) {
             guard let view = notification.object as? NSTextView, !view.hasMarkedText() else { return }
             parent.text = view.string
+            view.scrollRangeToVisible(view.selectedRange())
+        }
+    }
+}
+
+private final class ComposerClipView: NSClipView {
+    override var isFlipped: Bool { true }
+}
+
+private final class ComposerScroller: NSScroller {
+    override class func scrollerWidth(for controlSize: NSControl.ControlSize, scrollerStyle: NSScroller.Style) -> CGFloat {
+        7
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        drawKnob()
+    }
+
+    override func drawKnobSlot(in slotRect: NSRect, highlight flag: Bool) {}
+
+    override func drawKnob() {
+        var knob = rect(for: .knob).insetBy(dx: 2, dy: 3)
+        knob.size.width = 3
+        Theme.NS.textMuted.withAlphaComponent(0.45).setFill()
+        NSBezierPath(roundedRect: knob, xRadius: 1.5, yRadius: 1.5).fill()
+    }
+}
+
+private final class ComposerHost: NSScrollView {
+    let editor = ComposerNSTextView()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        drawsBackground = false
+        backgroundColor = .clear
+        let scroller = ComposerScroller()
+        scroller.controlSize = .mini
+        scroller.scrollerStyle = .overlay
+        verticalScroller = scroller
+        hasVerticalScroller = true
+        hasHorizontalScroller = false
+        autohidesScrollers = true
+        scrollerStyle = .overlay
+        verticalScrollElasticity = .automatic
+        horizontalScrollElasticity = .none
+        automaticallyAdjustsContentInsets = false
+        contentInsets = .init()
+        usesPredominantAxisScrolling = true
+        borderType = .noBorder
+        let clip = ComposerClipView()
+        clip.drawsBackground = false
+        clip.documentView = editor
+        contentView = clip
+        documentView = editor
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func layout() {
+        super.layout()
+        syncEditorSize()
+    }
+
+    func syncEditorSize() {
+        let width = max(contentView.bounds.width, 1)
+        editor.textContainer?.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+        guard let layoutManager = editor.layoutManager, let container = editor.textContainer else { return }
+        layoutManager.ensureLayout(for: container)
+        let inset = editor.textContainerInset.height * 2
+        let used = max(layoutManager.usedRect(for: container).height, layoutManager.extraLineFragmentRect.maxY)
+        let height = max(ceil(used + inset), 22, contentView.bounds.height)
+        let frame = NSRect(x: 0, y: 0, width: width, height: height)
+        if editor.frame != frame {
+            editor.frame = frame
         }
     }
 }
@@ -372,10 +459,7 @@ private final class ComposerNSTextView: NSTextView {
     }
 
     override var intrinsicContentSize: NSSize {
-        guard let textContainer, let layoutManager else { return super.intrinsicContentSize }
-        layoutManager.ensureLayout(for: textContainer)
-        let used = layoutManager.usedRect(for: textContainer)
-        return NSSize(width: NSView.noIntrinsicMetric, height: max(ceil(used.height), 22))
+        NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
     }
 
     override func paste(_ sender: Any?) {
@@ -423,7 +507,12 @@ private final class ComposerNSTextView: NSTextView {
                 .font: NSFont.systemFont(ofSize: 14),
                 .foregroundColor: Theme.NS.textMuted,
             ]
-            (placeholder as NSString).draw(in: bounds, withAttributes: attrs)
+            let text = placeholder as NSString
+            let size = text.size(withAttributes: attrs)
+            var rect = bounds
+            rect.origin.y = max((bounds.height - size.height) / 2, 0)
+            rect.size.height = size.height
+            text.draw(in: rect, withAttributes: attrs)
         }
         super.draw(dirtyRect)
     }
@@ -439,6 +528,13 @@ private final class ComposerNSTextView: NSTextView {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        if let scroll = enclosingScrollView {
+            let document = scroll.documentView?.bounds.height ?? 0
+            if document > scroll.contentView.bounds.height + 0.5 {
+                super.scrollWheel(with: event)
+                return
+            }
+        }
         nextResponder?.scrollWheel(with: event)
     }
 }

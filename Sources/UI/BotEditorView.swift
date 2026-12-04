@@ -12,6 +12,8 @@ struct BotEditorView: View {
     @State private var selectedID: String?
     @State private var draftName = ""
     @State private var draftText = ""
+    @State private var agentsText = ""
+    @State private var showingInstructions = false
     @State private var confirmDelete = false
 
     private let symbols = [
@@ -68,6 +70,7 @@ struct BotEditorView: View {
                 }
             }
 
+            instructions
             knowledge
 
             HStack {
@@ -82,7 +85,7 @@ struct BotEditorView: View {
                     .foregroundStyle(Theme.textMuted)
                 Button("保存") {
                     persistDraft()
-                    store.saveBot(bot)
+                    store.saveBot(bot, agents: agentsText)
                     dismiss()
                 }
                 .disabled(bot.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -96,7 +99,15 @@ struct BotEditorView: View {
         .padding(24)
         .frame(width: 560, height: 620)
         .background(Theme.bg)
-        .onAppear { reloadFiles(selectFirst: true) }
+        .onAppear {
+            agentsText = BotStore.loadAgents(bot)
+            reloadFiles(selectFirst: true)
+        }
+        .onChange(of: bot.name) { oldName, newName in
+            if agentsText == BotStore.defaultAgents(name: oldName) {
+                agentsText = BotStore.defaultAgents(name: newName)
+            }
+        }
         .confirmationDialog("删除「\(bot.name)」及其知识库？", isPresented: $confirmDelete) {
             Button("删除", role: .destructive) {
                 store.deleteBot(bot)
@@ -107,6 +118,55 @@ struct BotEditorView: View {
 
     private var selectedFile: KnowledgeFile? {
         files.first { $0.id == selectedID }
+    }
+
+    private var instructions: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(.easeOut(duration: 0.15)) {
+                    showingInstructions.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .rotationEffect(.degrees(showingInstructions ? 90 : 0))
+                    Text("指令")
+                        .font(Theme.navFont)
+                }
+                .foregroundStyle(Theme.textMuted)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("指令")
+            .accessibilityValue(showingInstructions ? "已展开" : "已折叠")
+
+            if showingInstructions {
+                ZStack(alignment: .topLeading) {
+                    TextEditor(text: $agentsText)
+                        .font(Theme.bodyFont)
+                        .scrollContentBackground(.hidden)
+                        .scrollIndicators(.automatic)
+                        .foregroundStyle(Theme.text)
+                        .padding(4)
+                        .background(AutohidingScrollers())
+
+                    if agentsText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text("告诉助手它是谁、该怎么回答")
+                            .font(Theme.bodyFont)
+                            .foregroundStyle(Theme.textMuted)
+                            .padding(.leading, 9)
+                            .padding(.top, 4)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .smoothDiscreteWheel()
+                .padding(8)
+                .frame(maxWidth: .infinity)
+                .frame(height: 118)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+        }
     }
 
     private var knowledge: some View {
