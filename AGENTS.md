@@ -1,6 +1,6 @@
 # AGENTS
 
-改动业务代码后，必须重新编译，并把 App 装进 `/Applications`：
+改动业务源码后，需重新编译，并把 App 装进 `/Applications`：
 
 ```bash
 pkill -x XBot 2>/dev/null || true
