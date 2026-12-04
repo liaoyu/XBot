@@ -1,0 +1,64 @@
+import Foundation
+
+let tests: [(String, () throws -> Void)] = [
+    ("ChatLogic.collapseKeepsUserMessages", ChatLogicTests.collapseKeepsUserMessages),
+    ("ChatLogic.collapseFoldsToolStepsThenKeepsAnswer", ChatLogicTests.collapseFoldsToolStepsThenKeepsAnswer),
+    ("ChatLogic.collapsePromotesLastThoughtWhenNoAnswer", ChatLogicTests.collapsePromotesLastThoughtWhenNoAnswer),
+    ("ChatLogic.visibleMessagesAppendsDraftWhileSending", ChatLogicTests.visibleMessagesAppendsDraftWhileSending),
+    ("ChatLogic.visibleMessagesKeepsStreamingDraftOutOfHistoryFold", ChatLogicTests.visibleMessagesKeepsStreamingDraftOutOfHistoryFold),
+    ("ChatLogic.eventSessionFieldsReadNestedPayloads", ChatLogicTests.eventSessionFieldsReadNestedPayloads),
+    ("ChatLogic.renamingUpdatesMatchingSessionTitle", ChatLogicTests.renamingUpdatesMatchingSessionTitle),
+    ("ChatLogic.placeholderTitlesAreNotShown", ChatLogicTests.placeholderTitlesAreNotShown),
+    ("ChatLogic.adoptingTitleOnlyFillsPlaceholders", ChatLogicTests.adoptingTitleOnlyFillsPlaceholders),
+    ("ChatLogic.mergingTitlesKeepsBetterLocalName", ChatLogicTests.mergingTitlesKeepsBetterLocalName),
+    ("ChatLogic.sessionBelongsComparesResolvedPaths", ChatLogicTests.sessionBelongsComparesResolvedPaths),
+    ("ChatLogic.latestSessionPrefersMatchingDirectory", ChatLogicTests.latestSessionPrefersMatchingDirectory),
+    ("ChatLogic.latestSessionFallsBackWhenNoDirectories", ChatLogicTests.latestSessionFallsBackWhenNoDirectories),
+    ("ChatLogic.sessionsKeepsMatchingDirectoryEntries", ChatLogicTests.sessionsKeepsMatchingDirectoryEntries),
+    ("ChatLogic.sessionsKeepsKnownIDsAfterMove", ChatLogicTests.sessionsKeepsKnownIDsAfterMove),
+    ("ChatLogic.latestSessionPrefersKnownIDOverDirectoryOrder", ChatLogicTests.latestSessionPrefersKnownIDOverDirectoryOrder),
+    ("ChatLogic.latestSessionSkipsKnownIDsMissingFromList", ChatLogicTests.latestSessionSkipsKnownIDsMissingFromList),
+    ("ChatLogic.clipPreviewCollapsesWhitespace", ChatLogicTests.clipPreviewCollapsesWhitespace),
+    ("ChatLogic.plainTextPrefersAssistantAnswer", ChatLogicTests.plainTextPrefersAssistantAnswer),
+    ("ChatLogic.looksInFlightWhenLastAssistantStillRunning", ChatLogicTests.looksInFlightWhenLastAssistantStillRunning),
+    ("ChatLogic.resumeSendingMovesInFlightAssistantIntoDraft", ChatLogicTests.resumeSendingMovesInFlightAssistantIntoDraft),
+    ("ChatLogic.resumeSendingShowsWorkingWhenTurnStillOpen", ChatLogicTests.resumeSendingShowsWorkingWhenTurnStillOpen),
+    ("ChatLogic.executionFailedOnlyWhenEveryStepFailed", ChatLogicTests.executionFailedOnlyWhenEveryStepFailed),
+    ("ChatLogic.previewTextFallsBackToAttachmentName", ChatLogicTests.previewTextFallsBackToAttachmentName),
+    ("ChatLogic.lastPreviewUsesNewestMessage", ChatLogicTests.lastPreviewUsesNewestMessage),
+    ("ChatLogic.recentTimeLabelMatchesWeChatStyle", ChatLogicTests.recentTimeLabelMatchesWeChatStyle),
+    ("MessageParsing.parsesUserMessageFromCodable", MessageParsingTests.parsesUserMessageFromCodable),
+    ("MessageParsing.parsesUserFilesFromCodable", MessageParsingTests.parsesUserFilesFromCodable),
+    ("MessageParsing.parsesUserFilesFromDictionary", MessageParsingTests.parsesUserFilesFromDictionary),
+    ("MessageParsing.parsesAssistantToolsAndText", MessageParsingTests.parsesAssistantToolsAndText),
+    ("MessageParsing.decodesMessageListJSON", MessageParsingTests.decodesMessageListJSON),
+    ("MessageParsing.marksAssistantIncompleteWhenToolStillRunning", MessageParsingTests.marksAssistantIncompleteWhenToolStillRunning),
+    ("MessageParsing.skipsEmptyAssistantAndUnknownTypes", MessageParsingTests.skipsEmptyAssistantAndUnknownTypes),
+    ("MessageParsing.modelParsingFiltersDisabledAndDeprecated", MessageParsingTests.modelParsingFiltersDisabledAndDeprecated),
+    ("MessageParsing.toolDetailPrefersInputOverTitle", MessageParsingTests.toolDetailPrefersInputOverTitle),
+    ("MessageParsing.toolItemKeepsFullInputAndOutput", MessageParsingTests.toolItemKeepsFullInputAndOutput),
+    ("Markdown.parsesGFMTableWithIntro", MarkdownTests.parsesGFMTableWithIntro),
+    ("Markdown.parsesFencedCodeAndList", MarkdownTests.parsesFencedCodeAndList),
+    ("Markdown.joinsListItemsSeparatedByBlankLines", MarkdownTests.joinsListItemsSeparatedByBlankLines),
+    ("Markdown.ignoresIncompleteTableWithoutSeparator", MarkdownTests.ignoresIncompleteTableWithoutSeparator),
+    ("Markdown.plainTextKeepsHashLinks", MarkdownTests.plainTextKeepsHashLinks),
+    ("Markdown.parsesLongThematicBreaks", MarkdownTests.parsesLongThematicBreaks),
+    ("Markdown.dropsTrailingEmptyTableColumns", MarkdownTests.dropsTrailingEmptyTableColumns),
+    ("Markdown.highlightMarksKeywordsStringsAndComments", MarkdownTests.highlightMarksKeywordsStringsAndComments),
+]
+
+var failed = 0
+for (name, test) in tests {
+    do {
+        try test()
+        print("ok  \(name)")
+    } catch {
+        failed += 1
+        print("FAIL \(name): \(error)")
+    }
+}
+if failed > 0 {
+    fputs("\(failed) failed\n", stderr)
+    exit(1)
+}
+print("\(tests.count) passed")

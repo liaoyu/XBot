@@ -1,0 +1,165 @@
+import AppKit
+import SwiftUI
+
+enum AppearancePreference: String, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .light: return "浅色"
+        case .dark: return "深色"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max"
+        case .dark: return "moon"
+        }
+    }
+}
+
+enum Theme {
+    /// AppKit-side colors. `NSColor(Theme.x)` bridges through SwiftUI and re-resolves on every draw,
+    /// which is expensive inside text views; use these directly in AppKit code.
+    enum NS {
+        static let bg = dynamic(
+            light: NSColor(srgbRed: 247 / 255, green: 244 / 255, blue: 236 / 255, alpha: 1),
+            dark: NSColor(srgbRed: 24 / 255, green: 24 / 255, blue: 24 / 255, alpha: 1)
+        )
+        static let text = dynamic(
+            light: NSColor(srgbRed: 18 / 255, green: 22 / 255, blue: 32 / 255, alpha: 1),
+            dark: NSColor(srgbRed: 214 / 255, green: 214 / 255, blue: 221 / 255, alpha: 1)
+        )
+        static let textMuted = dynamic(
+            light: NSColor(srgbRed: 18 / 255, green: 22 / 255, blue: 32 / 255, alpha: 0.55),
+            dark: NSColor(srgbRed: 240 / 255, green: 240 / 255, blue: 240 / 255, alpha: 0.52)
+        )
+        static let link = dynamic(
+            light: NSColor(srgbRed: 0.22, green: 0.40, blue: 0.62, alpha: 1),
+            dark: NSColor(srgbRed: 135 / 255, green: 195 / 255, blue: 255 / 255, alpha: 1)
+        )
+        static let faint = dynamic(
+            light: NSColor(white: 0, alpha: 0.06),
+            dark: NSColor(srgbRed: 240 / 255, green: 240 / 255, blue: 240 / 255, alpha: 0.07)
+        )
+        static let hairline = dynamic(
+            light: NSColor(white: 0, alpha: 0.08),
+            dark: NSColor(srgbRed: 240 / 255, green: 240 / 255, blue: 240 / 255, alpha: 0.075)
+        )
+        static let rowLine = dynamic(
+            light: NSColor(white: 0, alpha: 0.052),
+            dark: NSColor(srgbRed: 240 / 255, green: 240 / 255, blue: 240 / 255, alpha: 0.049)
+        )
+
+        fileprivate static func dynamic(light: NSColor, dark: NSColor) -> NSColor {
+            NSColor(name: nil) { appearance in
+                appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+            }
+        }
+    }
+
+    static let bg = Color(nsColor: NS.bg)
+    static let surface = dynamic(
+        light: NSColor(srgbRed: 255 / 255, green: 252 / 255, blue: 246 / 255, alpha: 1),
+        dark: NSColor(srgbRed: 34 / 255, green: 34 / 255, blue: 34 / 255, alpha: 1)
+    )
+    static let surfaceRaised = dynamic(
+        light: NSColor(srgbRed: 236 / 255, green: 230 / 255, blue: 216 / 255, alpha: 1),
+        dark: NSColor(srgbRed: 38 / 255, green: 38 / 255, blue: 38 / 255, alpha: 1)
+    )
+    static let text = Color(nsColor: NS.text)
+    static let textMuted = Color(nsColor: NS.textMuted)
+    static let accent = dynamic(
+        light: NSColor(srgbRed: 18 / 255, green: 22 / 255, blue: 32 / 255, alpha: 1),
+        dark: NSColor(srgbRed: 129 / 255, green: 161 / 255, blue: 193 / 255, alpha: 1)
+    )
+    static let onAccent = dynamic(
+        light: NSColor(srgbRed: 247 / 255, green: 244 / 255, blue: 236 / 255, alpha: 1),
+        dark: NSColor(srgbRed: 25 / 255, green: 28 / 255, blue: 34 / 255, alpha: 1)
+    )
+    static let faint = Color(nsColor: NS.faint)
+    static let hairline = Color(nsColor: NS.hairline)
+    static let codeKeyword = dynamic(
+        light: NSColor(srgbRed: 0.72, green: 0.28, blue: 0.22, alpha: 1),
+        dark: NSColor(srgbRed: 130 / 255, green: 210 / 255, blue: 206 / 255, alpha: 1)
+    )
+    static let codeString = dynamic(
+        light: NSColor(srgbRed: 0.22, green: 0.48, blue: 0.34, alpha: 1),
+        dark: NSColor(srgbRed: 227 / 255, green: 148 / 255, blue: 220 / 255, alpha: 1)
+    )
+    static let codeNumber = dynamic(
+        light: NSColor(srgbRed: 0.62, green: 0.42, blue: 0.12, alpha: 1),
+        dark: NSColor(srgbRed: 235 / 255, green: 200 / 255, blue: 141 / 255, alpha: 1)
+    )
+    static let codeType = dynamic(
+        light: NSColor(srgbRed: 0.28, green: 0.42, blue: 0.64, alpha: 1),
+        dark: NSColor(srgbRed: 135 / 255, green: 195 / 255, blue: 255 / 255, alpha: 1)
+    )
+    static let rail = dynamic(
+        light: NSColor(srgbRed: 228 / 255, green: 222 / 255, blue: 208 / 255, alpha: 1),
+        dark: NSColor(srgbRed: 20 / 255, green: 20 / 255, blue: 20 / 255, alpha: 1)
+    )
+    static let selected = dynamic(
+        light: NSColor(srgbRed: 240 / 255, green: 235 / 255, blue: 224 / 255, alpha: 1),
+        dark: NSColor(srgbRed: 46 / 255, green: 46 / 255, blue: 46 / 255, alpha: 1)
+    )
+
+    static let navFont = Font.system(.subheadline, design: .rounded).weight(.semibold)
+    static let bodyFont = Font.system(.body, design: .default)
+    static let serifFont = Font.system(.title2, design: .serif)
+    static let monoFont = Font.system(.caption, design: .monospaced)
+
+    static let windowWidth: CGFloat = 1080
+    static let windowHeight: CGFloat = 720
+    static let railWidth: CGFloat = 272
+    static let railMinWidth: CGFloat = 200
+    static let railMaxWidth: CGFloat = 420
+
+    static func clampedRailWidth(_ width: CGFloat) -> CGFloat {
+        min(max(width.rounded(), railMinWidth), railMaxWidth)
+    }
+
+    private static func dynamic(light: NSColor, dark: NSColor) -> Color {
+        Color(nsColor: NS.dynamic(light: light, dark: dark))
+    }
+}
+
+enum BotTint: String, Codable, CaseIterable, Identifiable {
+    case cream, moss, rust, sky, gold
+
+    var id: String { rawValue }
+
+    var color: Color {
+        switch self {
+        case .cream: return Color(red: 0.86, green: 0.80, blue: 0.68)
+        case .moss: return Color(red: 0.55, green: 0.68, blue: 0.48)
+        case .rust: return Color(red: 0.78, green: 0.46, blue: 0.32)
+        case .sky: return Color(red: 0.52, green: 0.66, blue: 0.82)
+        case .gold: return Color(red: 0.84, green: 0.70, blue: 0.38)
+        }
+    }
+
+    var onColor: Color {
+        switch self {
+        case .cream, .gold: return Color(red: 0.18, green: 0.22, blue: 0.32)
+        default: return Color.white.opacity(0.92)
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .cream: return "米"
+        case .moss: return "苔"
+        case .rust: return "赭"
+        case .sky: return "雾"
+        case .gold: return "金"
+        }
+    }
+}

@@ -1,0 +1,221 @@
+import Foundation
+import XBotCore
+
+actor OpenCodeClient {
+    private var endpoint: OpenCodeEndpoint
+    private let session: URLSession
+
+    init(endpoint: OpenCodeEndpoint) {
+        self.endpoint = endpoint
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 60
+        config.httpAdditionalHeaders = [
+            "Authorization": endpoint.basicAuthHeader,
+            "Accept": "application/json"
+        ]
+        self.session = URLSession(configuration: config)
+    }
+
+    func info() async throws -> ServerInfo {
+        try await get("api/info")
+    }
+
+    func listActiveSessions() async throws -> Set<String> {
+        let data = try await rawGet("api/session/active")
+        let root = JSONValue.object(data) ?? [:]
+        let rows = root["data"] as? [String: Any] ?? [:]
+        return Set(rows.keys)
+    }
+
+    func listSessions(directory: String) async throws -> [OCSession] {
+        let list: SessionList = try await get(
+            "api/session",
+            query: [
+                "directory": directory,
+                "limit": "50",
+                "order": "desc"
+            ]
+        )
+        return list.data
+    }
+
+    func getSession(sessionID: String) async throws -> OCSession {
+        let data = try await rawGet("api/session/\(sessionID)")
+        if let envelope = try? JSONDecoder().decode(Envelope<OCSession>.self, from: data) {
+            return envelope.data
+        }
+        return try JSONDecoder().decode(OCSession.self, from: data)
+    }
+
+    func appendingKnownSessions(
+        _ list: [OCSession],
+        knownIDs: [String]
+    ) async -> (sessions: [OCSession], missing: [String]) {
+        var sessions = list
+        let listed = Set(list.map(\.id))
+        var missing: [String] = []
+        for sessionID in knownIDs where !listed.contains(sessionID) {
+            do {
+                sessions.append(try await getSession(sessionID: sessionID))
+            } catch let error as OpenCodeError where error.isNotFound {
+                missing.append(sessionID)
+            } catch {
+                continue
+            }
+        }
+        return (sessions, missing)
+    }
+
+    func createSession(directory: String, title: String?, model: OCModel?) async throws -> OCSession {
+        var body: [String: Any] = [
+            "location": ["directory": directory]
+        ]
+        if let title, !title.isEmpty {
+            body["title"] = title
+        }
+        if let model {
+            body["model"] = model.ref
+        }
+        let envelope: Envelope<OCSession> = try await post("api/session", body: body)
+        return envelope.data
+    }
+
+    func listModels() async throws -> [OCModel] {
+        let data = try await rawGet("api/model")
+        let root = JSONValue.object(data) ?? [:]
+        let rows = root["data"] as? [[String: Any]] ?? []
+        return rows.compactMap(MessageParsing.model(from:))
+    }
+
+    func switchModel(sessionID: String, model: OCModel) async throws {
+        try await postEmpty(
+            "api/session/\(sessionID)/model",
+            body: ["model": model.ref]
+        )
+    }
+
+    func prompt(sessionID: String, text: String, files: [ChatAttachment] = []) async throws {
+        var body: [String: Any] = ["text": text]
+        if !files.isEmpty {
+            body["files"] = files.map { file -> [String: Any] in
+                var item: [String: Any] = ["uri": file.uri]
+                if !file.name.isEmpty {
+                    item["name"] = file.name
+                }
+                return item
+            }
+        }
+        try await postEmpty(
+            "api/session/\(sessionID)/prompt",
+            body: body
+        )
+    }
+
+    func interrupt(sessionID: String) async throws {
+        try await postEmpty("api/session/\(sessionID)/interrupt")
+    }
+
+    func deleteSession(sessionID: String) async throws {
+        try await sendEmpty("api/session/\(sessionID)", method: "DELETE")
+    }
+
+    func updateSessionTitle(sessionID: String, title: String) async throws {
+        try await sendEmpty(
+            "api/session/\(sessionID)",
+            method: "PATCH",
+            body: ["title": title]
+        )
+    }
+
+    func messages(sessionID: String, limit: Int = 120, order: String = "asc") async throws -> [ChatItem] {
+        let data = try await rawGet(
+            "api/session/\(sessionID)/message",
+            query: ["limit": String(limit), "order": order]
+        )
+        if let list = try? JSONDecoder().decode(MessageList.self, from: data) {
+            return list.data.compactMap(MessageParsing.chatItem(from:))
+        }
+        let root = JSONValue.object(data) ?? [:]
+        let rows = root["data"] as? [[String: Any]] ?? []
+        return rows.compactMap(MessageParsing.chatItem(from:))
+    }
+
+    func replyPermission(sessionID: String, requestID: String, decision: String = "always") async throws {
+        try await postEmpty(
+            "api/session/\(sessionID)/permission/\(requestID)/reply",
+            body: ["decision": decision]
+        )
+    }
+
+    private func makeURL(_ path: String, query: [String: String] = [:]) throws -> URL {
+        var components = URLComponents(url: endpoint.url.appending(path: path), resolvingAgainstBaseURL: false)!
+        if !query.isEmpty {
+            components.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+        }
+        guard let url = components.url else {
+            throw OpenCodeError(message: "无效请求")
+        }
+        return url
+    }
+
+    private func get<T: Decodable>(_ path: String, query: [String: String] = [:]) async throws -> T {
+        var request = URLRequest(url: try makeURL(path, query: query))
+        request.setValue(endpoint.basicAuthHeader, forHTTPHeaderField: "Authorization")
+        return try await send(request)
+    }
+
+    private func rawGet(_ path: String, query: [String: String] = [:]) async throws -> Data {
+        var request = URLRequest(url: try makeURL(path, query: query))
+        request.setValue(endpoint.basicAuthHeader, forHTTPHeaderField: "Authorization")
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200 ..< 300).contains(http.statusCode) else {
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            throw OpenCodeError(message: "OpenCode HTTP \(code)", statusCode: code)
+        }
+        return data
+    }
+
+    private func post<T: Decodable>(_ path: String, body: [String: Any]) async throws -> T {
+        var request = URLRequest(url: endpoint.url.appending(path: path))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(endpoint.basicAuthHeader, forHTTPHeaderField: "Authorization")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
+        return try await send(request)
+    }
+
+    private func postEmpty(_ path: String, body: [String: Any]? = nil) async throws {
+        try await sendEmpty(path, method: "POST", body: body)
+    }
+
+    private func sendEmpty(_ path: String, method: String, body: [String: Any]? = nil) async throws {
+        var request = URLRequest(url: endpoint.url.appending(path: path))
+        request.httpMethod = method
+        request.setValue(endpoint.basicAuthHeader, forHTTPHeaderField: "Authorization")
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
+        }
+        let (_, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200 ..< 300).contains(http.statusCode) else {
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            throw OpenCodeError(message: "OpenCode HTTP \(code)", statusCode: code)
+        }
+    }
+
+    private func send<T: Decodable>(_ request: URLRequest) async throws -> T {
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw OpenCodeError(message: "无响应")
+        }
+        guard (200 ..< 300).contains(http.statusCode) else {
+            let text = String(data: data, encoding: .utf8) ?? ""
+            throw OpenCodeError(message: "OpenCode HTTP \(http.statusCode) \(text.prefix(160))", statusCode: http.statusCode)
+        }
+        do {
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch {
+            throw OpenCodeError(message: "无法解析 OpenCode 响应")
+        }
+    }
+}

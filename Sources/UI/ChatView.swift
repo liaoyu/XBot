@@ -1,0 +1,1466 @@
+import AppKit
+import SwiftUI
+import XBotCore
+
+struct ChatView: View {
+    @EnvironmentObject private var store: AppStore
+    @State private var showJumpToBottom = false
+    @State private var jumpToBottomToken = 0
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let error = store.errorMessage, !error.isEmpty {
+                Text(error)
+                    .font(.system(.caption))
+                    .foregroundStyle(Theme.textMuted)
+                    .padding(.horizontal, 28)
+                    .padding(.top, 4)
+            }
+            if store.visibleMessages.isEmpty {
+                StatusPane(
+                    title: "",
+                    subtitle: "有什么可以帮你的吗？"
+                )
+            } else {
+                ChatScroll(
+                    conversationKey: "\(store.selectedBotID?.uuidString ?? "")-\(store.selectedSessionID ?? "")",
+                    bottomKey: "\(store.selectedBotID?.uuidString ?? "")-\(store.selectedSessionID ?? "")-\(store.visibleMessages.count)-\(store.visibleMessages.last?.id ?? "")",
+                    followDraft: store.isSending,
+                    draftStamp: store.draftText.count + store.draftTools.count,
+                    jumpToken: jumpToBottomToken,
+                    onJumpVisibilityChange: { visible in
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            showJumpToBottom = visible
+                        }
+                    }
+                ) {
+                    VStack(alignment: .leading, spacing: 18) {
+                        ForEach(store.visibleMessages) { item in
+                            MessageRow(item: item, showWorking: store.showWorking && item.id == "draft")
+                                .equatable()
+                        }
+                    }
+                    .padding(.horizontal, 40)
+                    .padding(.vertical, 20)
+                    .frame(maxWidth: 840, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if showJumpToBottom {
+                        JumpToBottomButton {
+                            jumpToBottomToken += 1
+                        }
+                        .padding(.trailing, 24)
+                        .padding(.bottom, 14)
+                        .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .id(store.selectedBotID)
+        .onChange(of: store.selectedBotID) { _, _ in
+            showJumpToBottom = false
+        }
+    }
+}
+
+private struct JumpToBottomButton: View {
+    var action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "arrow.down")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.text)
+                .frame(width: 34, height: 34)
+                .background(hovering ? Theme.selected : Theme.surface, in: Circle())
+                .overlay(Circle().strokeBorder(Theme.hairline))
+                .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .hoverHint("回到底部", edge: .top)
+    }
+}
+
+private struct MessageRow: View, Equatable {
+    var item: ChatItem
+    var showWorking: Bool
+
+    var body: some View {
+        switch item.kind {
+        case .user(let text):
+            HStack(alignment: .bottom, spacing: 0) {
+                Spacer(minLength: 80)
+                VStack(alignment: .trailing, spacing: 6) {
+                    if !item.attachments.isEmpty {
+                        AttachmentStrip(files: item.attachments)
+                    }
+                    if !text.isEmpty {
+                        SelectableText(text: text, style: .plain)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(Theme.surfaceRaised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    if !text.isEmpty {
+                        CopyButton(text: text)
+                    }
+                }
+            }
+        case .assistant(let text, let tools, let thinking, let incomplete):
+            VStack(alignment: .leading, spacing: 10) {
+                if showWorking, text.isEmpty, tools.isEmpty, thinking.isEmpty {
+                    Text("正在想")
+                        .font(.system(.callout, design: .serif))
+                        .foregroundStyle(Theme.textMuted)
+                        .frame(minHeight: 24, alignment: .leading)
+                }
+                if !tools.isEmpty || !thinking.isEmpty {
+                    ExecutionBlock(tools: tools, thinking: thinking, running: incomplete)
+                }
+                if !text.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        MarkdownView(text: text, incomplete: incomplete)
+                        CopyButton(text: text)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// Native NSTextView so drag-select can cross wrapped lines inside ScrollView.
+struct SelectableText: View {
+    enum Style: Hashable {
+        case plain
+        case prose
+        case table
+    }
+
+    var text: String
+    var style: Style = .plain
+    var attributed: NSAttributedString? = nil
+    var minWidth: CGFloat? = nil
+
+    var body: some View {
+        SelectableTextView(text: text, style: style, attributed: attributed, minWidth: minWidth)
+            .frame(
+                minWidth: minWidth,
+                maxWidth: style == .table ? minWidth : .infinity,
+                alignment: .leading
+            )
+            .clipped()
+    }
+}
+
+private struct SelectableTextView: NSViewRepresentable {
+    var text: String
+    var style: SelectableText.Style
+    var attributed: NSAttributedString?
+    var minWidth: CGFloat? = nil
+
+    func makeNSView(context: Context) -> TextHost {
+        let tv = FittingTextView(usingTextLayoutManager: false)
+        tv.drawsBackground = false
+        tv.backgroundColor = .clear
+        tv.isEditable = false
+        tv.isSelectable = true
+        tv.isRichText = style != .plain
+        tv.importsGraphics = false
+        tv.allowsUndo = false
+        tv.isHorizontallyResizable = false
+        tv.isVerticallyResizable = false
+        tv.autoresizingMask = []
+        tv.clipsToBounds = true
+        tv.textContainerInset = .zero
+        tv.textContainer?.lineFragmentPadding = 0
+        tv.textContainer?.widthTracksTextView = false
+        tv.textContainer?.heightTracksTextView = false
+        tv.textContainer?.lineBreakMode = .byWordWrapping
+        tv.minSize = .zero
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        tv.font = Self.bodyFont
+        tv.textColor = Theme.NS.text
+        tv.linkTextAttributes = [
+            .foregroundColor: Theme.NS.link,
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .underlineColor: Theme.NS.link,
+            .cursor: NSCursor.pointingHand
+        ]
+        tv.isAutomaticQuoteSubstitutionEnabled = false
+        tv.isAutomaticDashSubstitutionEnabled = false
+        tv.isAutomaticTextReplacementEnabled = false
+        tv.isAutomaticLinkDetectionEnabled = false
+        tv.enabledTextCheckingTypes = 0
+        return TextHost(textView: tv)
+    }
+
+    func updateNSView(_ host: TextHost, context: Context) {
+        apply(host.textView)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView host: TextHost, context: Context) -> CGSize? {
+        apply(host.textView)
+        let tv = host.textView
+        let width: CGFloat
+        if style == .table {
+            width = minWidth ?? TextMeasureCache.width[text] ?? 1
+        } else {
+            let raw = proposal.width ?? host.bounds.width
+            if !raw.isFinite || raw <= 1 || raw > 4000 {
+                return CGSize(width: max(host.bounds.width, 1), height: max(host.measuredHeight, 18))
+            }
+            width = floor(raw)
+        }
+        let key = TextMeasureCache.MeasureKey(text: text, width: width, style: style)
+        if let cached = TextMeasureCache.height[key] {
+            host.measuredHeight = cached
+            return CGSize(width: width, height: cached)
+        }
+        let string = tv.attributedString()
+        let height = Self.measure(string, width: width, extra: style == .table ? 0 : 2)
+        TextMeasureCache.height[key] = height
+        host.measuredHeight = height
+        if style == .table, minWidth == nil {
+            TextMeasureCache.width[text] = Self.measureWidth(string)
+        }
+        return CGSize(width: width, height: height)
+    }
+
+    static func measure(_ string: NSAttributedString, width: CGFloat, extra: CGFloat = 2) -> CGFloat {
+        guard string.length > 0, width > 1 else { return 18 }
+        let storage = NSTextStorage(attributedString: string)
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: width, height: CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        container.lineBreakMode = .byWordWrapping
+        container.widthTracksTextView = false
+        container.heightTracksTextView = false
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        layout.ensureLayout(for: container)
+        let used = layout.usedRect(for: container)
+        return max(ceil(used.maxY) + extra, 18)
+    }
+
+    static func measureWidth(_ string: NSAttributedString) -> CGFloat {
+        guard string.length > 0 else { return 1 }
+        let storage = NSTextStorage(attributedString: string)
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: 10_000, height: CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        layout.ensureLayout(for: container)
+        return ceil(max(layout.usedRect(for: container).maxX, 1))
+    }
+
+    private func apply(_ tv: FittingTextView) {
+        let font = Self.bodyFont
+        let color = Theme.NS.text
+        tv.isRichText = style != .plain
+
+        guard tv.sourceText != text || tv.sourceStyle != style else {
+            if style == .plain {
+                tv.font = font
+                tv.textColor = color
+            }
+            return
+        }
+
+        tv.sourceText = text
+        tv.sourceStyle = style
+        tv.hasLinks = nil
+        switch style {
+        case .plain:
+            tv.string = text
+            tv.font = font
+            tv.textColor = color
+        case .prose, .table:
+            if let attributed {
+                tv.textStorage?.setAttributedString(attributed)
+            } else {
+                tv.string = text
+            }
+        }
+    }
+
+    private static let bodyFont = NSFont.systemFont(ofSize: 14)
+}
+
+private final class TextHost: NSView {
+    let textView: FittingTextView
+    var measuredHeight: CGFloat = 18
+
+    init(textView: FittingTextView) {
+        self.textView = textView
+        super.init(frame: .zero)
+        clipsToBounds = true
+        addSubview(textView)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        if textView.frame != bounds {
+            textView.frame = bounds
+        }
+        let width = max(bounds.width, 1)
+        if textView.textContainer?.containerSize.width != width {
+            textView.textContainer?.containerSize = NSSize(
+                width: width,
+                height: CGFloat.greatestFiniteMagnitude
+            )
+        }
+    }
+}
+
+private enum TextMeasureCache {
+    struct MeasureKey: Hashable {
+        var text: String
+        var width: CGFloat
+        var style: SelectableText.Style
+    }
+
+    static var height: [MeasureKey: CGFloat] = [:]
+    static var width: [String: CGFloat] = [:]
+}
+
+private final class FittingTextView: NSTextView {
+    var sourceText = ""
+    var sourceStyle: SelectableText.Style?
+    private var selectionAnchor = NSRange(location: 0, length: 0)
+    private var hoverTracking: NSTrackingArea?
+
+    override var acceptsFirstResponder: Bool { true }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    /// `.inVisibleRect` keeps the area in sync while scrolling, so it is installed once.
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard hoverTracking == nil else { return }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseMoved, .cursorUpdate, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        hoverTracking = area
+        addTrackingArea(area)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        updateLinkCursor(at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        updateLinkCursor(at: convert(event.locationInWindow, from: nil))
+    }
+
+    var hasLinks: Bool?
+
+    private var containsLinks: Bool {
+        if let hasLinks { return hasLinks }
+        var found = false
+        if let storage = textStorage, storage.length > 0 {
+            storage.enumerateAttribute(.link, in: NSRange(location: 0, length: storage.length)) { value, _, stop in
+                if value != nil {
+                    found = true
+                    stop.pointee = true
+                }
+            }
+        }
+        hasLinks = found
+        return found
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        enclosingScrollView?.scrollWheel(with: event)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        let point = convert(event.locationInWindow, from: nil)
+        let index = characterIndex(at: point)
+        let clicks = event.clickCount
+
+        if event.modifierFlags.contains(.shift) {
+            setSelectedRange(union(selectionAnchor, NSRange(location: index, length: 0)))
+        } else if clicks >= 3 {
+            selectionAnchor = paragraphRange(at: index)
+            setSelectedRange(selectionAnchor)
+        } else if clicks == 2 {
+            selectionAnchor = wordRange(at: index)
+            setSelectedRange(selectionAnchor)
+        } else {
+            selectionAnchor = NSRange(location: index, length: 0)
+            setSelectedRange(selectionAnchor)
+        }
+
+        while let next = window?.nextEvent(
+            matching: [.leftMouseDragged, .leftMouseUp],
+            until: .distantFuture,
+            inMode: .eventTracking,
+            dequeue: true
+        ) {
+            let nextPoint = convert(next.locationInWindow, from: nil)
+            let nextIndex = characterIndex(at: nextPoint)
+            if next.type == .leftMouseUp {
+                if selectedRange().length == 0 {
+                    openLink(at: nextPoint)
+                }
+                super.mouseUp(with: next)
+                break
+            }
+
+            let current: NSRange
+            if clicks >= 3 {
+                current = paragraphRange(at: nextIndex)
+            } else if clicks == 2 {
+                current = wordRange(at: nextIndex)
+            } else {
+                current = NSRange(location: nextIndex, length: 0)
+            }
+            setSelectedRange(union(selectionAnchor, current))
+        }
+    }
+
+    override func clicked(onLink link: Any, at charIndex: Int) {
+        open(link)
+    }
+
+    override func copy(_ sender: Any?) {
+        if sourceStyle == .table, let tsv = selectedTablePlainText() {
+            let board = NSPasteboard.general
+            board.clearContents()
+            board.setString(tsv, forType: .string)
+            return
+        }
+        super.copy(sender)
+    }
+
+    override func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
+        guard sourceStyle == .table, let tsv = selectedTablePlainText() else {
+            return super.writeSelection(to: pboard, types: types)
+        }
+        let remaining = types.filter { $0 != .string }
+        let ok = remaining.isEmpty ? true : super.writeSelection(to: pboard, types: remaining)
+        pboard.setString(tsv, forType: .string)
+        return ok
+    }
+
+    private func updateLinkCursor(at point: NSPoint) {
+        if containsLinks, link(at: point) != nil {
+            NSCursor.pointingHand.set()
+        } else {
+            NSCursor.iBeam.set()
+        }
+    }
+
+    private func link(at point: NSPoint) -> Any? {
+        let length = (string as NSString).length
+        guard length > 0, bounds.contains(point) else { return nil }
+        let index = characterIndex(at: point)
+        let clamped = min(max(index, 0), length - 1)
+        var effective = NSRange()
+        return textStorage?.attribute(.link, at: clamped, effectiveRange: &effective)
+    }
+
+    private func openLink(at point: NSPoint) {
+        if let value = link(at: point) {
+            open(value)
+        }
+    }
+
+    private func open(_ link: Any) {
+        if let url = link as? URL {
+            NSWorkspace.shared.open(url)
+        } else if let value = link as? String, let url = URL(string: value) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    private func characterIndex(at point: NSPoint) -> Int {
+        let index = characterIndexForInsertion(at: point)
+        let length = (string as NSString).length
+        if index == NSNotFound { return length }
+        return min(max(index, 0), length)
+    }
+
+    private func wordRange(at index: Int) -> NSRange {
+        let ns = attributedString()
+        guard ns.length > 0 else { return NSRange(location: 0, length: 0) }
+        return ns.doubleClick(at: min(max(index, 0), ns.length - 1))
+    }
+
+    private func paragraphRange(at index: Int) -> NSRange {
+        let ns = string as NSString
+        let length = ns.length
+        guard length > 0 else { return NSRange(location: 0, length: 0) }
+        return ns.paragraphRange(for: NSRange(location: min(max(index, 0), length - 1), length: 0))
+    }
+
+    private func union(_ a: NSRange, _ b: NSRange) -> NSRange {
+        let start = min(a.location, b.location)
+        let end = max(NSMaxRange(a), NSMaxRange(b))
+        return NSRange(location: start, length: end - start)
+    }
+
+    private func selectedTablePlainText() -> String? {
+        let range = selectedRange()
+        guard range.length > 0, let storage = textStorage else { return nil }
+        let ns = storage.string as NSString
+        var byRow: [Int: [Int: String]] = [:]
+        var location = 0
+        while location < ns.length {
+            let paragraph = ns.paragraphRange(for: NSRange(location: location, length: 0))
+            if NSIntersectionRange(paragraph, range).length > 0 {
+                var effective = NSRange()
+                if let style = storage.attribute(
+                    .paragraphStyle,
+                    at: paragraph.location,
+                    effectiveRange: &effective
+                ) as? NSParagraphStyle,
+                   let block = style.textBlocks.compactMap({ $0 as? NSTextTableBlock }).first {
+                    var text = ns.substring(with: paragraph)
+                    if text.hasSuffix("\n") { text.removeLast() }
+                    text = text
+                        .replacingOccurrences(of: "\u{00a0}", with: "")
+                        .replacingOccurrences(of: "\t", with: " ")
+                        .trimmingCharacters(in: .whitespaces)
+                    if text == " " { text = "" }
+                    byRow[block.startingRow, default: [:]][block.startingColumn] = text
+                }
+            }
+            let next = NSMaxRange(paragraph)
+            if next <= location { break }
+            location = next
+        }
+        guard !byRow.isEmpty else { return nil }
+        let minColumn = byRow.values.flatMap(\.keys).min() ?? 0
+        let maxColumn = byRow.values.flatMap(\.keys).max() ?? 0
+        return byRow.keys.sorted().map { row in
+            (minColumn...maxColumn).map { column in
+                byRow[row]?[column] ?? ""
+            }.joined(separator: "\t")
+        }.joined(separator: "\n")
+    }
+}
+
+private struct ChatScroll<Content: View>: NSViewRepresentable {
+    var conversationKey: String
+    var bottomKey: String
+    var followDraft: Bool
+    var draftStamp: Int
+    var jumpToken: Int
+    var onJumpVisibilityChange: (Bool) -> Void
+    @ViewBuilder var content: Content
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.openImagePreview) private var openImagePreview
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeNSView(context: Context) -> ChatNSScrollView {
+        let scroll = ChatNSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = NSScroller.preferredScrollerStyle
+        scroll.verticalScrollElasticity = .allowed
+        scroll.horizontalScrollElasticity = .none
+        scroll.automaticallyAdjustsContentInsets = false
+        scroll.contentInsets = .init()
+        scroll.usesPredominantAxisScrolling = true
+        scroll.allowsMagnification = false
+        scroll.wantsLayer = true
+        let clip = FlippedClipView()
+        clip.drawsBackground = false
+        clip.postsBoundsChangedNotifications = true
+        clip.wantsLayer = true
+        scroll.contentView = clip
+        let heightSink = ChatHeightSink()
+        let document = ChatDocumentView(rootView: wrapped(content, heightSink: heightSink), heightSink: heightSink)
+        document.postsFrameChangedNotifications = true
+        heightSink.onChange = { [weak scroll] height in
+            DispatchQueue.main.async {
+                scroll?.applyContentHeight(height)
+            }
+        }
+        scroll.documentView = document
+        scroll.document = document
+        context.coordinator.document = document
+        context.coordinator.observe(scroll)
+        return scroll
+    }
+
+    /// Scrolling moves the inner hosting view, which re-triggers root layout every frame.
+    /// Answering here keeps SwiftUI from an Auto Layout fitting pass over the whole document.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: ChatNSScrollView, context: Context) -> CGSize? {
+        func resolve(_ value: CGFloat?, fallback: CGFloat) -> CGFloat {
+            guard let value, value.isFinite else { return fallback }
+            return max(value, 0)
+        }
+        return CGSize(
+            width: resolve(proposal.width, fallback: 320),
+            height: resolve(proposal.height, fallback: 200)
+        )
+    }
+
+    func updateNSView(_ scroll: ChatNSScrollView, context: Context) {
+        guard let document = context.coordinator.document else { return }
+        context.coordinator.onJumpVisibilityChange = onJumpVisibilityChange
+        document.controller.rootView = wrapped(content, heightSink: document.heightSink)
+        let switched = context.coordinator.lastConversationKey != conversationKey
+        let jump = context.coordinator.lastBottomKey != bottomKey
+        let follow = followDraft && context.coordinator.lastDraftStamp != draftStamp && context.coordinator.nearBottom
+        let replyFinished = context.coordinator.lastFollowDraft && !followDraft
+        context.coordinator.lastConversationKey = conversationKey
+        context.coordinator.lastBottomKey = bottomKey
+        context.coordinator.lastDraftStamp = draftStamp
+        context.coordinator.lastFollowDraft = followDraft
+        if switched || jump || follow {
+            context.coordinator.pinToBottom = true
+        }
+        if switched || replyFinished {
+            DispatchQueue.main.async { [weak scroll] in
+                scroll?.flashScrollers()
+            }
+        }
+        scroll.syncDocument(force: true)
+        if context.coordinator.lastJumpToken != jumpToken {
+            context.coordinator.lastJumpToken = jumpToken
+            if !switched && !jump {
+                context.coordinator.animateToBottom(scroll)
+                return
+            }
+        }
+        if context.coordinator.pinToBottom {
+            context.coordinator.stickToBottom(scroll)
+        }
+        context.coordinator.updateJumpVisibility(scroll)
+    }
+
+    private func wrapped(_ content: Content, heightSink: ChatHeightSink) -> AnyView {
+        AnyView(
+            content
+                .environmentObject(store)
+                .environment(\.openImagePreview, openImagePreview)
+                .fixedSize(horizontal: false, vertical: true)
+                .background(
+                    GeometryReader { proxy in
+                        Color.clear.preference(key: ChatHeightKey.self, value: proxy.size.height)
+                    }
+                )
+                .onPreferenceChange(ChatHeightKey.self, perform: heightSink.update)
+        )
+    }
+
+    final class Coordinator {
+        var document: ChatDocumentView?
+        var lastConversationKey = ""
+        var lastBottomKey = ""
+        var lastDraftStamp = 0
+        var lastFollowDraft = false
+        var nearBottom = true
+        var pinToBottom = true
+        var applyingScroll = false
+        var lastJumpToken = 0
+        var onJumpVisibilityChange: ((Bool) -> Void)?
+        private var jumpVisible: Bool?
+        private var animatingToBottom = false
+        private var animationGeneration = 0
+        private var generation = 0
+        private var observers: [NSObjectProtocol] = []
+
+        private let jumpThreshold: CGFloat = 360
+
+        func observe(_ scroll: ChatNSScrollView) {
+            scroll.onTile = { [weak self, weak scroll] in
+                guard let self, let scroll else { return }
+                self.updateJumpVisibility(scroll)
+            }
+            scroll.onUserScroll = { [weak self] in
+                guard let self else { return }
+                self.pinToBottom = false
+                if self.animatingToBottom {
+                    self.animatingToBottom = false
+                    self.animationGeneration += 1
+                }
+            }
+            observers.append(
+                NotificationCenter.default.addObserver(
+                    forName: NSView.boundsDidChangeNotification,
+                    object: scroll.contentView,
+                    queue: .main
+                ) { [weak self, weak scroll] _ in
+                    guard let self, let scroll else { return }
+                    self.updateJumpVisibility(scroll)
+                    guard !self.applyingScroll, !self.animatingToBottom else { return }
+                    let clip = scroll.contentView.bounds
+                    let document = scroll.documentView?.bounds.height ?? 0
+                    self.nearBottom = document - clip.maxY < 120
+                    if !self.nearBottom {
+                        self.pinToBottom = false
+                    }
+                }
+            )
+            observers.append(
+                NotificationCenter.default.addObserver(
+                    forName: NSScroller.preferredScrollerStyleDidChangeNotification,
+                    object: nil,
+                    queue: .main
+                ) { [weak scroll] _ in
+                    guard let scroll else { return }
+                    scroll.scrollerStyle = NSScroller.preferredScrollerStyle
+                    scroll.tile()
+                    scroll.syncDocument(force: true)
+                }
+            )
+            observers.append(
+                NotificationCenter.default.addObserver(
+                    forName: NSView.frameDidChangeNotification,
+                    object: scroll.documentView,
+                    queue: .main
+                ) { [weak self, weak scroll] _ in
+                    guard let self, let scroll else { return }
+                    guard self.pinToBottom, !self.applyingScroll, !self.animatingToBottom else {
+                        self.updateJumpVisibility(scroll)
+                        return
+                    }
+                    self.stickToBottom(scroll)
+                }
+            )
+        }
+
+        func updateJumpVisibility(_ scroll: ChatNSScrollView) {
+            let clip = scroll.contentView.bounds
+            let document = scroll.documentView?.bounds.height ?? 0
+            let visible = !animatingToBottom && clip.height > 1 && document - clip.maxY > jumpThreshold
+            guard visible != jumpVisible else { return }
+            jumpVisible = visible
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.jumpVisible == visible else { return }
+                self.onJumpVisibilityChange?(visible)
+            }
+        }
+
+        func animateToBottom(_ scroll: ChatNSScrollView) {
+            scroll.stopSmoothScroll()
+            scroll.layoutSubtreeIfNeeded()
+            scroll.syncDocument(force: true)
+            let clip = scroll.contentView
+            let height = scroll.documentView?.bounds.height ?? 0
+            let target = NSPoint(x: 0, y: max(height - clip.bounds.height, 0))
+            animatingToBottom = true
+            animationGeneration += 1
+            let token = animationGeneration
+            updateJumpVisibility(scroll)
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.28
+                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                context.allowsImplicitAnimation = true
+                clip.animator().setBoundsOrigin(target)
+                scroll.reflectScrolledClipView(clip)
+            } completionHandler: { [weak self, weak scroll] in
+                guard let self, let scroll, self.animationGeneration == token else { return }
+                self.animatingToBottom = false
+                self.pinToBottom = true
+                self.stickToBottom(scroll)
+                self.updateJumpVisibility(scroll)
+            }
+        }
+
+        func stickToBottom(_ scroll: ChatNSScrollView) {
+            applyingScroll = true
+            scroll.scrollToBottom()
+            applyingScroll = false
+            nearBottom = true
+            updateJumpVisibility(scroll)
+            generation += 1
+            let token = generation
+            DispatchQueue.main.async { [weak self, weak scroll] in
+                guard let self, let scroll, self.pinToBottom, self.generation == token else { return }
+                self.applyingScroll = true
+                scroll.scrollToBottom()
+                self.applyingScroll = false
+                self.nearBottom = true
+                self.updateJumpVisibility(scroll)
+            }
+        }
+
+        deinit {
+            for observer in observers {
+                NotificationCenter.default.removeObserver(observer)
+            }
+        }
+    }
+}
+
+private final class ChatNSScrollView: NSScrollView {
+    weak var document: ChatDocumentView?
+    var onUserScroll: (() -> Void)?
+    var onTile: (() -> Void)?
+    private var lastWidth: CGFloat = 0
+
+    override func tile() {
+        super.tile()
+        syncDocument(force: false)
+        onTile?()
+    }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        syncDocument(force: true)
+    }
+
+    private var hoverArea: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard hoverArea == nil else { return }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        flashScrollers()
+    }
+
+    private var lastVerticalScroll: CFTimeInterval = 0
+
+    /// The position is pinned or reset on every conversation switch, so restoring it is useless,
+    /// and invalidating on each scroll step schedules a costly window-state flush.
+    override func invalidateRestorableState() {}
+
+    override func scrollWheel(with event: NSEvent) {
+        onUserScroll?()
+        if abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) || !event.momentumPhase.isEmpty {
+            lastVerticalScroll = CACurrentMediaTime()
+        }
+        if Self.isDiscreteWheel(event) {
+            smoothScroll(by: -event.scrollingDeltaY * Self.wheelLineHeight)
+            return
+        }
+        stopSmoothScroll()
+        super.scrollWheel(with: event)
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            stopSmoothScroll()
+        }
+    }
+
+    /// AppKit jumps a whole step per mouse-wheel notch; trackpads already deliver per-frame deltas.
+    private static func isDiscreteWheel(_ event: NSEvent) -> Bool {
+        !event.hasPreciseScrollingDeltas
+            && event.phase.isEmpty
+            && event.momentumPhase.isEmpty
+            && event.scrollingDeltaY != 0
+            && abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX)
+    }
+
+    private static let wheelLineHeight: CGFloat = 40
+    private static let smoothTimeConstant: CFTimeInterval = 0.06
+
+    private var smoothTargetY: CGFloat?
+    private var smoothLink: CADisplayLink?
+    private var smoothLastTime: CFTimeInterval = 0
+
+    private var maxScrollY: CGFloat {
+        max((documentView?.bounds.height ?? 0) - contentView.bounds.height, 0)
+    }
+
+    private func smoothScroll(by delta: CGFloat) {
+        let base = smoothTargetY ?? contentView.bounds.origin.y
+        smoothTargetY = min(max(base + delta, 0), maxScrollY)
+        guard smoothLink == nil else { return }
+        let link = displayLink(target: self, selector: #selector(stepSmoothScroll(_:)))
+        link.add(to: .main, forMode: .common)
+        smoothLink = link
+        smoothLastTime = CACurrentMediaTime()
+    }
+
+    @objc private func stepSmoothScroll(_ link: CADisplayLink) {
+        guard let target = smoothTargetY else {
+            stopSmoothScroll()
+            return
+        }
+        let now = CACurrentMediaTime()
+        let dt = min(max(now - smoothLastTime, 1.0 / 240), 0.05)
+        smoothLastTime = now
+
+        let clip = contentView
+        let scale = window?.backingScaleFactor ?? 2
+        let current = clip.bounds.origin.y
+        let goal = (min(max(target, 0), maxScrollY) * scale).rounded() / scale
+        let progress = CGFloat(1 - exp(-dt / Self.smoothTimeConstant))
+        var next = ((current + (goal - current) * progress) * scale).rounded() / scale
+        if next == current || abs(goal - next) < 0.5 {
+            next = goal
+        }
+        clip.setBoundsOrigin(NSPoint(x: clip.bounds.origin.x, y: next))
+        reflectScrolledClipView(clip)
+        if next == goal {
+            stopSmoothScroll()
+        }
+    }
+
+    func stopSmoothScroll() {
+        smoothLink?.invalidate()
+        smoothLink = nil
+        smoothTargetY = nil
+    }
+
+    /// Hit-testing the whole SwiftUI document is expensive, and while scrolling AppKit does it
+    /// for every wheel event plus every frame's cursor update. Vertical scrolls end up here anyway;
+    /// horizontal ones still reach nested code/table scrollers, and clicks always hit-test normally.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard frame.contains(point) else { return super.hitTest(point) }
+        let event = NSApp.currentEvent
+        if let event, event.type == .scrollWheel {
+            let dx = abs(event.scrollingDeltaX)
+            let dy = abs(event.scrollingDeltaY)
+            if dy > dx || (!event.momentumPhase.isEmpty && dy >= dx) {
+                return self
+            }
+        } else if CACurrentMediaTime() - lastVerticalScroll < 0.25, !Self.isButtonEvent(event) {
+            return self
+        }
+        return super.hitTest(point)
+    }
+
+    private static func isButtonEvent(_ event: NSEvent?) -> Bool {
+        switch event?.type {
+        case .leftMouseDown, .leftMouseUp, .leftMouseDragged,
+             .rightMouseDown, .rightMouseUp, .rightMouseDragged,
+             .otherMouseDown, .otherMouseUp, .otherMouseDragged:
+            return true
+        default:
+            return false
+        }
+    }
+
+    func scrollToBottom() {
+        stopSmoothScroll()
+        layoutSubtreeIfNeeded()
+        syncDocument(force: true)
+        let clip = contentView
+        let height = documentView?.bounds.height ?? 0
+        let y = max(height - clip.bounds.height, 0)
+        clip.setBoundsOrigin(NSPoint(x: 0, y: y))
+        reflectScrolledClipView(clip)
+    }
+
+    func applyContentHeight(_ height: CGFloat) {
+        guard let document else { return }
+        let width = floor(max(contentView.bounds.width, 1))
+        lastWidth = width
+        let frame = NSRect(x: 0, y: 0, width: width, height: max(ceil(height), 1))
+        if document.frame != frame {
+            document.frame = frame
+        }
+    }
+
+    func syncDocument(force: Bool) {
+        guard let document else { return }
+        let width = floor(max(contentView.bounds.width, 1))
+        if !force, abs(width - lastWidth) < 0.5, document.frame.width > 1 {
+            return
+        }
+        lastWidth = width
+        let height = document.measuredHeight(for: width)
+        document.heightSink.lastHeight = height
+        let frame = NSRect(x: 0, y: 0, width: width, height: height)
+        if document.frame != frame {
+            document.frame = frame
+        }
+    }
+}
+
+private struct ChatHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+private final class ChatHeightSink {
+    var lastHeight: CGFloat = 0
+    var onChange: ((CGFloat) -> Void)?
+
+    func update(_ height: CGFloat) {
+        let next = max(ceil(height), 1)
+        guard abs(next - lastHeight) > 0.5 else { return }
+        lastHeight = next
+        onChange?(next)
+    }
+}
+
+private final class FlippedClipView: NSClipView {
+    override var isFlipped: Bool { true }
+
+    override func invalidateRestorableState() {}
+}
+
+private final class ChatDocumentView: NSView {
+    let controller: NSHostingController<AnyView>
+    let heightSink: ChatHeightSink
+
+    override var isFlipped: Bool { true }
+
+    init(rootView: AnyView, heightSink: ChatHeightSink) {
+        self.heightSink = heightSink
+        controller = NSHostingController(rootView: rootView)
+        super.init(frame: .zero)
+        wantsLayer = true
+        controller.sizingOptions = []
+        let hosted = controller.view
+        hosted.wantsLayer = true
+        addSubview(hosted)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        if controller.view.frame != bounds {
+            controller.view.frame = bounds
+        }
+    }
+
+    func measuredHeight(for width: CGFloat) -> CGFloat {
+        let size = controller.sizeThatFits(
+            in: NSSize(width: max(width, 1), height: CGFloat.greatestFiniteMagnitude)
+        )
+        return max(ceil(size.height), 1)
+    }
+}
+
+struct ImagePreviewRequest: Equatable {
+    var images: [ChatAttachment]
+    var index: Int
+}
+
+private struct OpenImagePreviewKey: EnvironmentKey {
+    static let defaultValue: (ImagePreviewRequest) -> Void = { _ in }
+}
+
+extension EnvironmentValues {
+    var openImagePreview: (ImagePreviewRequest) -> Void {
+        get { self[OpenImagePreviewKey.self] }
+        set { self[OpenImagePreviewKey.self] = newValue }
+    }
+}
+
+struct AttachmentPreview: View {
+    var file: ChatAttachment
+    var size: CGFloat = 72
+
+    var body: some View {
+        if file.isImage, let image = AttachmentImage.load(file) {
+            Image(nsImage: image)
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+                .frame(width: size, height: size)
+                .clipped()
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        } else {
+            Image(systemName: file.isImage ? "photo" : "doc")
+                .font(.system(size: size > 36 ? 18 : 12, weight: .semibold))
+                .foregroundStyle(Theme.textMuted)
+                .frame(width: size, height: size)
+                .background(Theme.faint, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+    }
+}
+
+private struct AttachmentStrip: View {
+    var files: [ChatAttachment]
+    @Environment(\.openImagePreview) private var openImagePreview
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            let images = files.filter(\.isImage)
+            let others = files.filter { !$0.isImage }
+            if !images.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(Array(images.enumerated()), id: \.element.id) { index, file in
+                        Button {
+                            openImagePreview(ImagePreviewRequest(images: images, index: index))
+                        } label: {
+                            AttachmentPreview(file: file, size: 88)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("预览")
+                    }
+                }
+            }
+            ForEach(others) { file in
+                HStack(spacing: 6) {
+                    AttachmentPreview(file: file, size: 22)
+                    Text(file.name)
+                        .font(.system(size: 12))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(Theme.text)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(Theme.surfaceRaised, in: Capsule())
+            }
+        }
+    }
+}
+
+struct ImageLightbox: View {
+    var images: [ChatAttachment]
+    @Binding var index: Int
+    var onClose: () -> Void
+    @State private var keyMonitor: Any?
+
+    private var current: ChatAttachment? {
+        images.indices.contains(index) ? images[index] : nil
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.78)
+                .ignoresSafeArea()
+                .onTapGesture(perform: onClose)
+
+            if let current, let image = AttachmentImage.load(current) {
+                Image(nsImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .padding(48)
+                    .onTapGesture {}
+            } else if let current {
+                VStack(spacing: 10) {
+                    Image(systemName: "photo")
+                        .font(.system(size: 28, weight: .semibold))
+                    Text(current.name)
+                        .font(.system(size: 13))
+                }
+                .foregroundStyle(.white.opacity(0.8))
+            }
+
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    Text(current?.name ?? "")
+                        .font(.system(size: 13, weight: .medium))
+                        .lineLimit(1)
+                    if images.count > 1 {
+                        Text("\(index + 1) / \(images.count)")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.7))
+                    }
+                    Spacer(minLength: 8)
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 28, height: 28)
+                            .background(Color.white.opacity(0.16), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("关闭")
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 20)
+                .padding(.top, 16)
+                Spacer()
+            }
+
+            if images.count > 1 {
+                HStack {
+                    lightboxNav(symbol: "chevron.left", enabled: index > 0, action: previous)
+                    Spacer()
+                    lightboxNav(symbol: "chevron.right", enabled: index < images.count - 1, action: next)
+                }
+                .padding(.horizontal, 18)
+            }
+        }
+        .onAppear { installKeys() }
+        .onDisappear { removeKeys() }
+    }
+
+    private func lightboxNav(symbol: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 36, height: 36)
+                .background(Color.white.opacity(enabled ? 0.18 : 0.08), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.35)
+    }
+
+    private func previous() {
+        if index > 0 { index -= 1 }
+    }
+
+    private func next() {
+        if index < images.count - 1 { index += 1 }
+    }
+
+    private func installKeys() {
+        removeKeys()
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            switch event.keyCode {
+            case 53:
+                onClose()
+                return nil
+            case 123:
+                previous()
+                return nil
+            case 124:
+                next()
+                return nil
+            default:
+                return event
+            }
+        }
+    }
+
+    private func removeKeys() {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
+    }
+}
+
+enum AttachmentImage {
+    private static let cache = NSCache<NSString, NSImage>()
+
+    static func load(_ file: ChatAttachment) -> NSImage? {
+        let key = file.uri as NSString
+        if let cached = cache.object(forKey: key) { return cached }
+        guard let image = decode(file) else { return nil }
+        cache.setObject(image, forKey: key)
+        return image
+    }
+
+    private static func decode(_ file: ChatAttachment) -> NSImage? {
+        if file.uri.hasPrefix("data:"),
+           let comma = file.uri.firstIndex(of: ","),
+           let data = Data(base64Encoded: String(file.uri[file.uri.index(after: comma)...])) {
+            return NSImage(data: data)
+        }
+        if let url = URL(string: file.uri), url.isFileURL {
+            return NSImage(contentsOf: url)
+        }
+        return nil
+    }
+}
+
+private struct CopyButton: View {
+    var text: String
+    @State private var copied = false
+
+    var body: some View {
+        Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            copied = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                copied = false
+            }
+        } label: {
+            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(copied ? Theme.text : Theme.textMuted)
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hoverHint(copied ? "已复制" : "复制")
+    }
+}
+
+private struct ExecutionBlock: View {
+    var tools: [ToolItem]
+    var thinking: String
+    var running: Bool
+    @State private var expanded = false
+
+    private var failed: Bool {
+        ChatLogic.executionFailed(tools)
+    }
+
+    private var title: String {
+        if running { return "思考中" }
+        if failed { return "思考失败" }
+        if tools.isEmpty { return "思考过程" }
+        return "思考过程 · \(tools.count) 步"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(.easeOut(duration: 0.15)) {
+                    expanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    if running {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                    Text(title)
+                        .font(.system(size: 13, weight: .medium))
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(Theme.textMuted)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(expanded ? "收起思考过程" : "查看思考过程")
+
+            if expanded {
+                VStack(alignment: .leading, spacing: 10) {
+                    if !thinking.isEmpty {
+                        Text(thinking)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.textMuted)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    ForEach(tools) { tool in
+                        ToolStepRow(item: tool)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
+            }
+        }
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Theme.hairline, lineWidth: 1)
+        )
+    }
+
+}
+
+private struct ToolStepRow: View {
+    var item: ToolItem
+    @State private var expanded = false
+
+    private var extraInput: String {
+        let input = item.input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !input.isEmpty else { return "" }
+        let shown = item.detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        if input == shown || input == item.name { return "" }
+        return input
+    }
+
+    private var extraOutput: String {
+        item.output.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var extraText: String {
+        [extraInput, extraOutput].filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    private var canExpand: Bool {
+        extraText.contains("\n") || extraText.count > 80
+    }
+
+    private var showsExtra: Bool {
+        if extraText.isEmpty { return false }
+        return canExpand ? expanded : true
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                guard canExpand else { return }
+                withAnimation(.easeOut(duration: 0.15)) {
+                    expanded.toggle()
+                }
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(Theme.textMuted)
+                        .opacity(canExpand ? 1 : 0)
+                        .frame(width: 10)
+                    Text(item.name)
+                        .font(Theme.monoFont)
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                    if !item.detail.isEmpty, item.detail != item.name {
+                        Text(item.detail)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textMuted)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    Text(statusLabel)
+                        .font(Theme.monoFont)
+                        .foregroundStyle(Theme.textMuted)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canExpand)
+            .accessibilityLabel(canExpand ? (expanded ? "收起这一步" : "查看完整命令和输出") : item.name)
+
+            if showsExtra {
+                VStack(alignment: .leading, spacing: 8) {
+                    if !extraInput.isEmpty {
+                        Text(extraInput)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(Theme.text)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !extraOutput.isEmpty {
+                        Text(extraOutput)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(Theme.textMuted)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.leading, 18)
+            }
+        }
+    }
+
+    private var statusLabel: String {
+        switch item.status {
+        case "running", "streaming": return "进行中"
+        case "error", "failed": return "失败"
+        default: return "完成"
+        }
+    }
+}
