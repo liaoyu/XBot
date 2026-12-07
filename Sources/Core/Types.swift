@@ -273,6 +273,7 @@ public struct ChatItem: Identifiable, Equatable {
     public enum Kind: Equatable {
         case user(String)
         case assistant(text: String, tools: [ToolItem], thinking: String, incomplete: Bool)
+        case compacted
     }
 }
 
@@ -437,6 +438,16 @@ public struct OpenCodeError: LocalizedError {
     }
 
     public var isNotFound: Bool { statusCode == 404 }
+}
+
+public struct MessagePage {
+    public var rows: [[String: Any]]
+    public var nextCursor: String?
+
+    public init(rows: [[String: Any]] = [], nextCursor: String? = nil) {
+        self.rows = rows
+        self.nextCursor = nextCursor
+    }
 }
 
 public enum JSONValue {

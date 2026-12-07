@@ -131,17 +131,26 @@ actor OpenCodeClient {
         )
     }
 
-    func messages(sessionID: String, limit: Int = 120, order: String = "asc") async throws -> [ChatItem] {
-        let data = try await rawGet(
-            "api/session/\(sessionID)/message",
-            query: ["limit": String(limit), "order": order]
-        )
-        if let list = try? JSONDecoder().decode(MessageList.self, from: data) {
-            return list.data.compactMap(MessageParsing.chatItem(from:))
+    func messages(sessionID: String) async throws -> [ChatItem] {
+        var rows: [[String: Any]] = []
+        var cursor: String?
+        var pages = 0
+        while pages < 40 {
+            pages += 1
+            var query: [String: String] = [:]
+            if let cursor, !cursor.isEmpty {
+                query["cursor"] = cursor
+            }
+            let data = try await rawGet("api/session/\(sessionID)/message", query: query)
+            let page = MessageParsing.messagePage(fromJSON: data)
+            let merged = MessageParsing.appendingUniqueNewestFirst(rows, page: page.rows)
+            rows = merged.rows
+            guard merged.added > 0, let next = page.nextCursor, !next.isEmpty, next != cursor else {
+                break
+            }
+            cursor = next
         }
-        let root = JSONValue.object(data) ?? [:]
-        let rows = root["data"] as? [[String: Any]] ?? []
-        return rows.compactMap(MessageParsing.chatItem(from:))
+        return MessageParsing.chronologicalChatItems(fromNewestFirst: rows)
     }
 
     func replyPermission(sessionID: String, requestID: String, decision: String = "always") async throws {

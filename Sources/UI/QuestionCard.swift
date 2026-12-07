@@ -512,33 +512,11 @@ private struct OptionHover: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if enabled {
-            content.overlay {
-                ClickCursor()
-                    .allowsHitTesting(false)
-            }
+            content.pointerCursor()
         } else {
             content
         }
     }
 }
 
-private struct ClickCursor: NSViewRepresentable {
-    func makeNSView(context: Context) -> CursorView {
-        CursorView()
-    }
 
-    func updateNSView(_ nsView: CursorView, context: Context) {}
-}
-
-private final class CursorView: NSView {
-    override func layout() {
-        super.layout()
-        window?.invalidateCursorRects(for: self)
-    }
-
-    override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .pointingHand)
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-}

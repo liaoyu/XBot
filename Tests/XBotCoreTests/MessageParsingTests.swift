@@ -129,6 +129,56 @@ enum MessageParsingTests {
         try expectNil(MessageParsing.chatItem(from: OCRawMessage(id: "a", type: "assistant", content: [])))
     }
 
+    static func parsesCompactionMessage() throws {
+        let item = MessageParsing.chatItem(from: OCRawMessage(id: "c1", type: "compaction"))
+        try expectEqual(item, ChatItem(id: "c1", kind: .compacted))
+    }
+
+    static func parsesCompactionPartOnAssistant() throws {
+        let items = MessageParsing.chatItems(from: OCRawMessage(
+            id: "a1",
+            type: "assistant",
+            content: [
+                OCContentPart(type: "text", text: "keep going"),
+                OCContentPart(type: "compaction", id: "p1"),
+            ]
+        ))
+        try expectEqual(items.count, 2)
+        guard case .assistant(let text, _, _, _) = items[0].kind else {
+            throw TestFailure(description: "expected assistant")
+        }
+        try expectEqual(text, "keep going")
+        try expectEqual(items[1], ChatItem(id: "a1-compacted", kind: .compacted))
+    }
+
+    static func compactionOnlyAssistantBecomesDivider() throws {
+        let items = MessageParsing.chatItems(from: OCRawMessage(
+            id: "a1",
+            type: "assistant",
+            content: [OCContentPart(type: "compaction", id: "p1")]
+        ))
+        try expectEqual(items, [ChatItem(id: "a1-compacted", kind: .compacted)])
+    }
+
+    static func decodesNestedInfoPartsCompaction() throws {
+        let json = """
+        [
+          {
+            "info": { "id": "u1", "role": "user" },
+            "parts": [{ "type": "text", "text": "hi" }]
+          },
+          {
+            "info": { "id": "c1", "type": "compaction" },
+            "parts": []
+          }
+        ]
+        """.data(using: .utf8)!
+        let items = MessageParsing.chatItems(fromJSON: json)
+        try expectEqual(items.count, 2)
+        try expectEqual(items[0], ChatItem(id: "u1", kind: .user("hi")))
+        try expectEqual(items[1], ChatItem(id: "c1", kind: .compacted))
+    }
+
     static func modelParsingFiltersDisabledAndDeprecated() throws {
         try expectNil(MessageParsing.model(from: [
             "enabled": false,
@@ -196,5 +246,62 @@ enum MessageParsingTests {
         try expect(tool.detail.count <= 80)
         try expectEqual(tool.input, command)
         try expectEqual(tool.output, "ok\nmore")
+    }
+
+    static func parsesMessagePageCursor() throws {
+        let json = """
+        {
+          "data": [
+            { "id": "n1", "type": "user", "text": "new" },
+            { "id": "o1", "type": "user", "text": "old" }
+          ],
+          "cursor": { "next": "page-2", "previous": "page-0" }
+        }
+        """.data(using: .utf8)!
+        let page = MessageParsing.messagePage(fromJSON: json)
+        try expectEqual(page.rows.count, 2)
+        try expectEqual(page.nextCursor, "page-2")
+        try expectEqual(MessageParsing.messageID(from: page.rows[0]), "n1")
+    }
+
+    static func mergesUniqueNewestFirstPages() throws {
+        let first: [[String: Any]] = [
+            ["id": "n1", "type": "user", "text": "newest"],
+            ["id": "m1", "type": "user", "text": "middle"],
+        ]
+        let second: [[String: Any]] = [
+            ["id": "m1", "type": "user", "text": "dup"],
+            ["id": "o1", "type": "user", "text": "oldest"],
+        ]
+        let merged = MessageParsing.appendingUniqueNewestFirst(first, page: second)
+        try expectEqual(merged.added, 1)
+        try expectEqual(merged.rows.map { MessageParsing.messageID(from: $0) }, ["n1", "m1", "o1"])
+        let items = MessageParsing.chronologicalChatItems(fromNewestFirst: merged.rows)
+        try expectEqual(items, [
+            ChatItem(id: "o1", kind: .user("oldest")),
+            ChatItem(id: "m1", kind: .user("middle")),
+            ChatItem(id: "n1", kind: .user("newest")),
+        ])
+    }
+
+    static func nestedInfoRowsKeepCursorAndID() throws {
+        let json = """
+        {
+          "data": [
+            {
+              "info": { "id": "u1", "role": "user" },
+              "parts": [{ "type": "text", "text": "hi" }]
+            }
+          ],
+          "cursor": { "next": "" }
+        }
+        """.data(using: .utf8)!
+        let page = MessageParsing.messagePage(fromJSON: json)
+        try expectEqual(page.nextCursor, nil)
+        try expectEqual(MessageParsing.messageID(from: page.rows[0]), "u1")
+        try expectEqual(
+            MessageParsing.chronologicalChatItems(fromNewestFirst: page.rows),
+            [ChatItem(id: "u1", kind: .user("hi"))]
+        )
     }
 }

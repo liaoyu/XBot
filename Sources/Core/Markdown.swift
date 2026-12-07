@@ -79,19 +79,35 @@ public enum Markdown {
                 continue
             }
 
-            if let item = listItem(from: trimmed) {
+            if let item = listItem(from: line) {
                 var items = [item.text]
                 let ordered = item.ordered
+                let indent = item.indent
                 index += 1
                 while index < lines.count {
-                    let nextTrimmed = lines[index].trimmingCharacters(in: .whitespaces)
+                    let next = lines[index]
+                    let nextTrimmed = next.trimmingCharacters(in: .whitespaces)
                     if nextTrimmed.isEmpty {
+                        let lookahead = lines[(index + 1)...].first {
+                            !$0.trimmingCharacters(in: .whitespaces).isEmpty
+                        }
+                        if let lookahead, continuesList(lookahead, ordered: ordered, indent: indent) {
+                            index += 1
+                            continue
+                        }
+                        break
+                    }
+                    if let nextItem = listItem(from: next), nextItem.ordered == ordered, nextItem.indent == indent {
+                        items.append(nextItem.text)
                         index += 1
                         continue
                     }
-                    guard let next = listItem(from: nextTrimmed), next.ordered == ordered else { break }
-                    items.append(next.text)
-                    index += 1
+                    if leadingIndent(next) > indent {
+                        items[items.count - 1] += "\n" + nestedContent(next)
+                        index += 1
+                        continue
+                    }
+                    break
                 }
                 append(.list(ordered: ordered, items: items))
                 continue
@@ -191,16 +207,46 @@ public enum Markdown {
             .map { $0.trimmingCharacters(in: .whitespaces) }
     }
 
-    private static func listItem(from trimmed: String) -> (ordered: Bool, text: String)? {
+    private static func listItem(from line: String) -> (ordered: Bool, text: String, indent: Int)? {
+        let indent = leadingIndent(line)
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
         if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
-            return (false, String(trimmed.dropFirst(2)))
+            return (false, String(trimmed.dropFirst(2)), indent)
         }
         guard let dot = trimmed.firstIndex(of: "."),
               trimmed[..<dot].allSatisfy(\.isNumber),
               !trimmed[..<dot].isEmpty else { return nil }
         let rest = trimmed[dot...]
         guard rest.hasPrefix(". ") else { return nil }
-        return (true, String(rest.dropFirst(2)))
+        return (true, String(rest.dropFirst(2)), indent)
+    }
+
+    private static func leadingIndent(_ line: String) -> Int {
+        var count = 0
+        for character in line {
+            if character == " " {
+                count += 1
+            } else if character == "\t" {
+                count += 4
+            } else {
+                break
+            }
+        }
+        return count
+    }
+
+    private static func continuesList(_ line: String, ordered: Bool, indent: Int) -> Bool {
+        if let item = listItem(from: line), item.ordered == ordered, item.indent == indent {
+            return true
+        }
+        return leadingIndent(line) > indent
+    }
+
+    private static func nestedContent(_ line: String) -> String {
+        if let nested = listItem(from: line), !nested.ordered {
+            return "• " + nested.text
+        }
+        return line.trimmingCharacters(in: .whitespaces)
     }
 
     public static func normalizeTable(headers: [String], rows: [[String]]) -> (headers: [String], rows: [[String]]) {

@@ -128,6 +128,53 @@ enum MarkdownTests {
         try expectEqual(billing, ["按月"])
     }
 
+    static func keepsOrderedNumbersWithNestedLists() throws {
+        let source = """
+        **已完成**
+
+        1. 换票（空票卡死根因）
+           - 校验微信
+           - Setex 覆盖写入
+
+        2. 41001 自愈
+           发模板、拉关注
+
+        3. 关注同步
+           - SCAN 走和 subscribe 同一套绑定
+
+        4. 其它收口
+           - 回调日志不再打完整 token
+
+        **测过**
+
+        - ./cmd/a/
+        """
+        let blocks = Markdown.parse(source)
+        try expectEqual(blocks.count, 4)
+        guard case .paragraph(let intro) = blocks[0].kind else {
+            throw TestFailure(description: "expected intro")
+        }
+        try expectEqual(intro, "**已完成**")
+        guard case .list(let ordered, let items) = blocks[1].kind else {
+            throw TestFailure(description: "expected numbered list")
+        }
+        try expect(ordered)
+        try expectEqual(items.count, 4)
+        try expectEqual(items[0], "换票（空票卡死根因）\n• 校验微信\n• Setex 覆盖写入")
+        try expectEqual(items[1], "41001 自愈\n发模板、拉关注")
+        try expectEqual(items[2], "关注同步\n• SCAN 走和 subscribe 同一套绑定")
+        try expectEqual(items[3], "其它收口\n• 回调日志不再打完整 token")
+        guard case .paragraph(let outro) = blocks[2].kind else {
+            throw TestFailure(description: "expected outro")
+        }
+        try expectEqual(outro, "**测过**")
+        guard case .list(let unordered, let bullets) = blocks[3].kind else {
+            throw TestFailure(description: "expected trailing bullets")
+        }
+        try expect(!unordered)
+        try expectEqual(bullets, ["./cmd/a/"])
+    }
+
     static func dropsTrailingEmptyTableColumns() throws {
         let source = """
         | 类型 | 条数 | |

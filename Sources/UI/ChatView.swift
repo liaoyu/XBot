@@ -129,7 +129,29 @@ private struct MessageRow: View, Equatable {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+        case .compacted:
+            CompactedDivider()
         }
+    }
+}
+
+private struct CompactedDivider: View {
+    var body: some View {
+        HStack(spacing: 12) {
+            line
+            Text("Compacted")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Theme.textMuted)
+            line
+        }
+        .padding(.vertical, 6)
+        .accessibilityLabel("上下文已压缩")
+    }
+
+    private var line: some View {
+        Rectangle()
+            .fill(Theme.hairline)
+            .frame(height: 1)
     }
 }
 
@@ -384,6 +406,36 @@ private final class FittingTextView: NSTextView {
 
     override func scrollWheel(with event: NSEvent) {
         enclosingScrollView?.scrollWheel(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if chatScrollView?.handleNavigationKey(event) == true { return }
+        super.keyDown(with: event)
+    }
+
+    override func doCommand(by selector: Selector) {
+        switch selector {
+        case #selector(NSResponder.moveToBeginningOfDocument(_:)),
+             #selector(NSResponder.scrollToBeginningOfDocument(_:)),
+             #selector(NSResponder.moveToBeginningOfLine(_:)):
+            if chatScrollView?.scrollHome() == true { return }
+        case #selector(NSResponder.moveToEndOfDocument(_:)),
+             #selector(NSResponder.scrollToEndOfDocument(_:)),
+             #selector(NSResponder.moveToEndOfLine(_:)):
+            if chatScrollView?.scrollEnd() == true { return }
+        default:
+            break
+        }
+        super.doCommand(by: selector)
+    }
+
+    private var chatScrollView: ChatNSScrollView? {
+        var view: NSView? = self
+        while let current = view {
+            if let scroll = current as? ChatNSScrollView { return scroll }
+            view = current.superview
+        }
+        return nil
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -705,6 +757,14 @@ private struct ChatScroll<Content: View>: NSViewRepresentable {
                     self.animationGeneration += 1
                 }
             }
+            scroll.onAnimateHome = { [weak self, weak scroll] in
+                guard let self, let scroll else { return }
+                self.animateToTop(scroll)
+            }
+            scroll.onAnimateEnd = { [weak self, weak scroll] in
+                guard let self, let scroll else { return }
+                self.animateToBottom(scroll)
+            }
             observers.append(
                 NotificationCenter.default.addObserver(
                     forName: NSView.boundsDidChangeNotification,
@@ -762,13 +822,23 @@ private struct ChatScroll<Content: View>: NSViewRepresentable {
             }
         }
 
+        func animateToTop(_ scroll: ChatNSScrollView) {
+            animate(scroll, pin: false) { _ in .zero }
+        }
+
         func animateToBottom(_ scroll: ChatNSScrollView) {
+            animate(scroll, pin: true) { clip in
+                let height = scroll.documentView?.bounds.height ?? 0
+                return NSPoint(x: 0, y: max(height - clip.bounds.height, 0))
+            }
+        }
+
+        private func animate(_ scroll: ChatNSScrollView, pin: Bool, target: (NSClipView) -> NSPoint) {
             scroll.stopSmoothScroll()
             scroll.layoutSubtreeIfNeeded()
             scroll.syncDocument(force: true)
             let clip = scroll.contentView
-            let height = scroll.documentView?.bounds.height ?? 0
-            let target = NSPoint(x: 0, y: max(height - clip.bounds.height, 0))
+            let target = target(clip)
             animatingToBottom = true
             animationGeneration += 1
             let token = animationGeneration
@@ -782,8 +852,11 @@ private struct ChatScroll<Content: View>: NSViewRepresentable {
             } completionHandler: { [weak self, weak scroll] in
                 guard let self, let scroll, self.animationGeneration == token else { return }
                 self.animatingToBottom = false
-                self.pinToBottom = true
-                self.stickToBottom(scroll)
+                self.pinToBottom = pin
+                self.nearBottom = pin
+                if pin {
+                    self.stickToBottom(scroll)
+                }
                 self.updateJumpVisibility(scroll)
             }
         }
@@ -817,9 +890,12 @@ private struct ChatScroll<Content: View>: NSViewRepresentable {
 private final class ChatNSScrollView: NSScrollView {
     weak var document: ChatDocumentView?
     var onUserScroll: (() -> Void)?
+    var onAnimateHome: (() -> Void)?
+    var onAnimateEnd: (() -> Void)?
     var onTile: (() -> Void)?
     var scrollLocked = false
     private var lastWidth: CGFloat = 0
+    private var keyMonitor: Any?
 
     override func tile() {
         super.tile()
@@ -874,7 +950,81 @@ private final class ChatNSScrollView: NSScrollView {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
             stopSmoothScroll()
+            removeKeyMonitor()
         }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        installKeyMonitor()
+    }
+
+    private func installKeyMonitor() {
+        removeKeyMonitor()
+        guard window != nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.handleNavigationKey(event) else { return event }
+            return nil
+        }
+    }
+
+    private func removeKeyMonitor() {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
+    }
+
+    @discardableResult
+    func handleNavigationKey(_ event: NSEvent) -> Bool {
+        guard !scrollLocked, event.window === window else { return false }
+        if let responder = window?.firstResponder {
+            if responder is NSTextField { return false }
+            if let text = responder as? NSTextView, text.isEditable || text.hasMarkedText() {
+                return false
+            }
+        }
+        let flags = event.modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.function, .numericPad, .capsLock])
+        guard flags.isEmpty else { return false }
+        switch event.specialKey {
+        case .home:
+            return scrollHome()
+        case .end:
+            return scrollEnd()
+        default:
+            break
+        }
+        switch event.keyCode {
+        case 115:
+            return scrollHome()
+        case 119:
+            return scrollEnd()
+        default:
+            return false
+        }
+    }
+
+    @discardableResult
+    func scrollHome() -> Bool {
+        if let onAnimateHome {
+            onAnimateHome()
+        } else {
+            onUserScroll?()
+            scrollToTop()
+        }
+        return true
+    }
+
+    @discardableResult
+    func scrollEnd() -> Bool {
+        if let onAnimateEnd {
+            onAnimateEnd()
+        } else {
+            scrollToBottom()
+        }
+        return true
     }
 
     private let wheelSmoother = VerticalWheelSmoother()
@@ -910,6 +1060,15 @@ private final class ChatNSScrollView: NSScrollView {
         default:
             return false
         }
+    }
+
+    func scrollToTop() {
+        stopSmoothScroll()
+        layoutSubtreeIfNeeded()
+        syncDocument(force: true)
+        let clip = contentView
+        clip.setBoundsOrigin(.zero)
+        reflectScrolledClipView(clip)
     }
 
     func scrollToBottom() {
@@ -1065,6 +1224,11 @@ private struct AttachmentStrip: View {
                             AttachmentPreview(file: file, size: 88)
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            Button("复制") {
+                                AttachmentImage.copy(file)
+                            }
+                        }
                         .accessibilityLabel("预览")
                     }
                 }
@@ -1107,6 +1271,11 @@ struct ImageLightbox: View {
                     .aspectRatio(contentMode: .fit)
                     .padding(48)
                     .onTapGesture {}
+                    .contextMenu {
+                        Button("复制") {
+                            AttachmentImage.copy(current)
+                        }
+                    }
             } else if let current {
                 VStack(spacing: 10) {
                     Image(systemName: "photo")
@@ -1181,6 +1350,13 @@ struct ImageLightbox: View {
     private func installKeys() {
         removeKeys()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "c" {
+                if let current {
+                    AttachmentImage.copy(current)
+                }
+                return nil
+            }
             switch event.keyCode {
             case 53:
                 onClose()
@@ -1214,6 +1390,14 @@ enum AttachmentImage {
         guard let image = decode(file) else { return nil }
         cache.setObject(image, forKey: key)
         return image
+    }
+
+    @discardableResult
+    static func copy(_ file: ChatAttachment) -> Bool {
+        guard let image = load(file) else { return false }
+        let board = NSPasteboard.general
+        board.clearContents()
+        return board.writeObjects([image])
     }
 
     private static func decode(_ file: ChatAttachment) -> NSImage? {

@@ -262,6 +262,30 @@ enum ChatLogicTests {
         try expectEqual(ChatLogic.plainText(user), "ask")
         try expectEqual(ChatLogic.plainText(assistant), "answer")
         try expectEqual(ChatLogic.plainText(thinkingOnly), "thought")
+        try expectEqual(ChatLogic.plainText(ChatItem(id: "c", kind: .compacted)), "")
+    }
+
+    static func collapseStopsAtCompactedDivider() throws {
+        let items = [
+            ChatItem(
+                id: "t1",
+                kind: .assistant(
+                    text: "looking",
+                    tools: [ToolItem(id: "tool-1", name: "read", status: "completed")],
+                    thinking: "",
+                    incomplete: false
+                )
+            ),
+            ChatItem(id: "c1", kind: .compacted),
+            ChatItem(id: "a1", kind: .assistant(text: "after", tools: [], thinking: "", incomplete: false)),
+        ]
+        let collapsed = ChatLogic.collapseExecutions(items)
+        try expectEqual(collapsed.count, 3)
+        try expectEqual(collapsed[1], ChatItem(id: "c1", kind: .compacted))
+        guard case .assistant(let text, _, _, _) = collapsed[2].kind else {
+            throw TestFailure(description: "expected answer after compacted")
+        }
+        try expectEqual(text, "after")
     }
 
     static func looksInFlightWhenLastAssistantStillRunning() throws {

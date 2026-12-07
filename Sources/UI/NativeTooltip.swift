@@ -6,6 +6,13 @@ extension View {
     func tooltip(_ text: String) -> some View {
         background(TooltipProbe(text: text))
     }
+
+    func pointerCursor() -> some View {
+        overlay {
+            PointerCursorProbe()
+                .allowsHitTesting(false)
+        }
+    }
 }
 
 private struct TooltipProbe: NSViewRepresentable {
@@ -71,4 +78,25 @@ private final class TooltipProbeView: NSView {
             next?.toolTip = value
         }
     }
+}
+
+private struct PointerCursorProbe: NSViewRepresentable {
+    func makeNSView(context: Context) -> PointerCursorView {
+        PointerCursorView()
+    }
+
+    func updateNSView(_ nsView: PointerCursorView, context: Context) {}
+}
+
+private final class PointerCursorView: NSView {
+    override func layout() {
+        super.layout()
+        window?.invalidateCursorRects(for: self)
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

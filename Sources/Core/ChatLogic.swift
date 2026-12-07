@@ -262,6 +262,8 @@ public enum ChatLogic {
             return text
         case .assistant(let text, _, let thinking, _):
             return text.isEmpty ? thinking : text
+        case .compacted:
+            return ""
         }
     }
 

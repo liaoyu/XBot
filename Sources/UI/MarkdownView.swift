@@ -63,21 +63,10 @@ struct MarkdownView: View {
     }
 
     private func codeBlock(language: String, text: String) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            Text(RenderCache.highlighted(for: language + "\u{0}" + text) {
-                Self.highlighted(language: language, text: text)
-            })
-                .textSelection(.enabled)
-                .padding(12)
-        }
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Theme.hairline, lineWidth: 1)
-        )
+        CodeBlockView(language: language, text: text)
     }
 
-    private static func highlighted(language: String, text: String) -> AttributedString {
+    fileprivate static func highlighted(language: String, text: String) -> AttributedString {
         let source = text.isEmpty ? " " : text
         var result = AttributedString()
         let font = Font.system(size: 14, design: .monospaced)
@@ -90,7 +79,7 @@ struct MarkdownView: View {
         return result
     }
 
-    private static func color(for kind: CodeToken.Kind) -> Color {
+    fileprivate static func color(for kind: CodeToken.Kind) -> Color {
         switch kind {
         case .plain: return Theme.text
         case .keyword: return Theme.codeKeyword
@@ -100,6 +89,56 @@ struct MarkdownView: View {
         case .type: return Theme.codeType
         case .punct: return Theme.textMuted
         }
+    }
+}
+
+private struct CodeBlockView: View {
+    var language: String
+    var text: String
+    @State private var hovering = false
+    @State private var copied = false
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(RenderCache.highlighted(for: language + "\u{0}" + text) {
+                    MarkdownView.highlighted(language: language, text: text)
+                })
+                .textSelection(.enabled)
+                .padding(12)
+                .padding(.trailing, 28)
+            }
+            if hovering || copied {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                        copied = false
+                    }
+                } label: {
+                    Image(systemName: copied ? "checkmark" : "square.on.square")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(copied ? Theme.text : Theme.textMuted)
+                        .frame(width: 22, height: 22)
+                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .pointerCursor()
+                .padding(8)
+                .tooltip(copied ? "已复制" : "复制")
+                .transition(.opacity)
+            }
+        }
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Theme.hairline, lineWidth: 1)
+        )
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
+        .animation(.easeOut(duration: 0.12), value: copied)
     }
 }
 
@@ -417,6 +456,11 @@ enum MarkdownAttributed {
     private static func list(ordered: Bool, items: [String], isLastBlock: Bool) -> NSAttributedString {
         let result = NSMutableAttributedString()
         let lineHeight = ceil(bodyFont.ascender - bodyFont.descender) + 3
+        let bulletIndent: CGFloat = 16
+        let baseIndent: CGFloat = ordered ? 0 : bulletIndent
+        let markerWidth: CGFloat = ordered ? 22 : 16
+        let textIndent = ordered ? 0 : baseIndent + markerWidth
+        let nestedIndent = bulletIndent
         for (index, item) in items.enumerated() {
             let isLastItem = index == items.count - 1
             let marker: String
@@ -425,7 +469,7 @@ enum MarkdownAttributed {
                 marker = "\(index + 1)."
                 markerAttributes = [
                     .font: NSFont.systemFont(ofSize: bodyFont.pointSize, weight: .medium),
-                    .foregroundColor: mutedColor
+                    .foregroundColor: textColor
                 ]
             } else {
                 marker = "•"
@@ -434,23 +478,47 @@ enum MarkdownAttributed {
                     .foregroundColor: mutedColor
                 ]
             }
-            let line = NSMutableAttributedString(string: "\(marker)\t", attributes: markerAttributes)
-            line.append(markdownString(item, font: bodyFont, color: textColor))
-            if !isLastItem {
-                line.append(NSAttributedString(string: "\n"))
+            let lines = item.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            let title = lines.first ?? ""
+            let nested = Array(lines.dropFirst())
+            let heading = NSMutableAttributedString(
+                string: ordered ? "\(marker) " : "\(marker)\t",
+                attributes: markerAttributes
+            )
+            heading.append(markdownString(title, font: bodyFont, color: textColor))
+            if !nested.isEmpty || !isLastItem {
+                heading.append(NSAttributedString(string: "\n"))
             }
-            let piece = styled(line) { style in
-                style.headIndent = 22
-                style.firstLineHeadIndent = 0
-                style.tabStops = [NSTextTab(textAlignment: .left, location: 22, options: [:])]
-                style.defaultTabInterval = 22
+            result.append(styled(heading) { style in
+                style.headIndent = textIndent
+                style.firstLineHeadIndent = baseIndent
+                style.tabStops = ordered ? [] : [NSTextTab(textAlignment: .left, location: textIndent, options: [:])]
+                style.defaultTabInterval = markerWidth
                 style.minimumLineHeight = lineHeight
                 style.lineHeightMultiple = 1
                 style.lineSpacing = 0
                 style.paragraphSpacingBefore = 0
-                style.paragraphSpacing = isLastItem ? (isLastBlock ? 0 : 10) : 5
+                style.paragraphSpacing = nested.isEmpty ? (isLastItem ? (isLastBlock ? 0 : 10) : 5) : 3
+            })
+            for (nestedIndex, nestedLine) in nested.enumerated() {
+                let isLastNested = nestedIndex == nested.count - 1
+                let piece = NSMutableAttributedString()
+                piece.append(markdownString(nestedLine, font: bodyFont, color: textColor))
+                if !isLastNested || !isLastItem {
+                    piece.append(NSAttributedString(string: "\n"))
+                }
+                result.append(styled(piece) { style in
+                    style.headIndent = nestedIndent
+                    style.firstLineHeadIndent = nestedIndent
+                    style.tabStops = [NSTextTab(textAlignment: .left, location: nestedIndent + 14, options: [:])]
+                    style.defaultTabInterval = 14
+                    style.minimumLineHeight = lineHeight
+                    style.lineHeightMultiple = 1
+                    style.lineSpacing = 0
+                    style.paragraphSpacingBefore = 0
+                    style.paragraphSpacing = isLastNested ? (isLastItem ? (isLastBlock ? 0 : 10) : 5) : 3
+                })
             }
-            result.append(piece)
         }
         return result
     }

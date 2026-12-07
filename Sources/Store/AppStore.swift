@@ -488,24 +488,29 @@ final class AppStore: ObservableObject {
     func refreshPreviews(applyDefaultSelection: Bool = false) async {
         guard let client, connection.isReady else { return }
         let snapshot = bots
-        var results: [UUID: (preview: String?, updated: Date?)] = [:]
-        await withTaskGroup(of: (UUID, String?, Date?).self) { group in
+        var results: [UUID: (preview: String?, updated: Date?, missing: [String])] = [:]
+        await withTaskGroup(of: (UUID, String?, Date?, [String]).self) { group in
             for bot in snapshot {
                 let id = bot.id
                 let directory = bot.directoryPath
                 group.addTask {
                     let knownIDs = BotStore.loadSessionIDs(bot)
                     let listed = (try? await client.listSessions(directory: directory)) ?? []
-                    let list = await client.appendingKnownSessions(listed, knownIDs: knownIDs).sessions
-                    guard let session = ChatLogic.latestSession(in: list, botPath: directory, knownIDs: knownIDs) else {
-                        return (id, nil, nil)
+                    let resolved = await client.appendingKnownSessions(listed, knownIDs: knownIDs)
+                    let remainingKnown = knownIDs.filter { !resolved.missing.contains($0) }
+                    guard let session = ChatLogic.latestSession(
+                        in: resolved.sessions,
+                        botPath: directory,
+                        knownIDs: remainingKnown
+                    ) else {
+                        return (id, nil, nil, resolved.missing)
                     }
                     let items = (try? await client.messages(sessionID: session.id)) ?? []
-                    return (id, ChatLogic.lastPreview(from: items), session.updatedAt)
+                    return (id, ChatLogic.lastPreview(from: items), session.updatedAt, resolved.missing)
                 }
             }
-            for await (id, preview, updated) in group {
-                results[id] = (preview, updated)
+            for await (id, preview, updated, missing) in group {
+                results[id] = (preview, updated, missing)
             }
         }
         var nextPreviews = botPreviews
@@ -513,9 +518,16 @@ final class AppStore: ObservableObject {
         for index in nextBots.indices {
             let botID = nextBots[index].id
             guard let result = results[botID] else { continue }
-            if let preview = result.preview {
+            for sessionID in result.missing {
+                forgetSession(sessionID, botID: botID)
+            }
+            let sending = chats[botID]?.isSending == true
+            if let preview = result.preview, !preview.isEmpty {
                 nextPreviews[botID] = preview
                 nextBots[index].preview = preview
+            } else if !sending {
+                nextPreviews[botID] = ""
+                nextBots[index].preview = nil
             }
             if let updated = result.updated {
                 let current = nextBots[index].lastActiveAt ?? .distantPast
@@ -685,9 +697,7 @@ final class AppStore: ObservableObject {
 
     private func updatePreview(for botID: UUID) {
         let chat = chats[botID] ?? BotChat()
-        if let preview = ChatLogic.lastPreview(from: chat.messages) {
-            setPreview(preview, for: botID)
-        }
+        setPreview(ChatLogic.lastPreview(from: chat.messages) ?? "", for: botID)
     }
 
     private func setPreview(_ preview: String, for botID: UUID) {
@@ -861,6 +871,7 @@ final class AppStore: ObservableObject {
 
         if type == "session.deleted" {
             applyRemoteSessionDeleted(data)
+            Task { await refreshPreviews() }
             return
         }
 
@@ -1263,8 +1274,13 @@ final class AppStore: ObservableObject {
                 chat.pendingForm = nil
             }
         }
+        if remaining.isEmpty {
+            setPreview("", for: botID)
+        }
         if wasCurrent, let next = remaining.first {
             selectSession(next)
+        } else if remaining.isEmpty, wasCurrent, selectedBotID == botID {
+            Task { await startNewConversation() }
         } else {
             updatePreview(for: botID)
         }

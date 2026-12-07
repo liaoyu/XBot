@@ -24,64 +24,211 @@ public enum MessageParsing {
     }
 
     public static func chatItem(from raw: OCRawMessage) -> ChatItem? {
+        chatItems(from: raw).first
+    }
+
+    public static func chatItems(from raw: OCRawMessage) -> [ChatItem] {
         switch raw.type {
         case "user":
-            return ChatItem(
-                id: raw.id,
-                kind: .user(raw.text ?? ""),
-                attachments: ChatLogic.attachments(from: raw.files)
-            )
+            return [
+                ChatItem(
+                    id: raw.id,
+                    kind: .user(userText(raw.text, parts: raw.content ?? [])),
+                    attachments: ChatLogic.attachments(from: raw.files)
+                )
+            ]
+        case "compaction":
+            return [ChatItem(id: raw.id, kind: .compacted)]
         case "assistant":
-            let parts = raw.content ?? []
-            let text = parts.compactMap { part -> String? in
-                guard part.type == "text" else { return nil }
-                return part.text
-            }.joined()
-            let tools = parts.compactMap { part -> ToolItem? in
-                guard part.type == "tool" else { return nil }
-                return toolItem(id: part.id ?? UUID().uuidString, name: part.name ?? "tool", state: part.state)
-            }
-            if text.isEmpty, tools.isEmpty { return nil }
-            let incomplete = ChatLogic.hasRunningTools(tools)
-            return ChatItem(id: raw.id, kind: .assistant(text: text, tools: tools, thinking: "", incomplete: incomplete))
+            return assistantItems(id: raw.id, parts: raw.content ?? [])
         default:
-            return nil
+            return []
         }
     }
 
     public static func chatItem(from raw: [String: Any]) -> ChatItem? {
+        chatItems(from: raw).first
+    }
+
+    public static func chatItems(from raw: [String: Any]) -> [ChatItem] {
+        let raw = flatten(raw)
         if let data = try? JSONSerialization.data(withJSONObject: raw),
            let message = try? JSONDecoder().decode(OCRawMessage.self, from: data) {
-            return chatItem(from: message)
+            return chatItems(from: message)
         }
-        guard let id = raw["id"] as? String, let type = raw["type"] as? String else { return nil }
+        guard let id = raw["id"] as? String else { return [] }
+        let type = (raw["type"] as? String) ?? (raw["role"] as? String) ?? ""
         switch type {
         case "user":
-            return ChatItem(
-                id: id,
-                kind: .user(raw["text"] as? String ?? ""),
-                attachments: ChatLogic.attachments(from: raw["files"] as? [[String: Any]])
-            )
-        case "assistant":
-            let parts = raw["content"] as? [[String: Any]] ?? []
-            let text = parts.compactMap { part -> String? in
-                guard (part["type"] as? String) == "text" else { return nil }
-                return part["text"] as? String
-            }.joined()
-            let tools = parts.compactMap { part -> ToolItem? in
-                guard (part["type"] as? String) == "tool" else { return nil }
-                return toolItem(
-                    id: (part["id"] as? String) ?? UUID().uuidString,
-                    name: (part["name"] as? String) ?? "tool",
-                    state: part["state"] as? [String: Any]
+            let parts = raw["content"] as? [[String: Any]] ?? raw["parts"] as? [[String: Any]] ?? []
+            return [
+                ChatItem(
+                    id: id,
+                    kind: .user(userText(raw["text"] as? String, parts: parts)),
+                    attachments: ChatLogic.attachments(from: raw["files"] as? [[String: Any]])
                 )
-            }
-            if text.isEmpty, tools.isEmpty { return nil }
-            let incomplete = ChatLogic.hasRunningTools(tools)
-            return ChatItem(id: id, kind: .assistant(text: text, tools: tools, thinking: "", incomplete: incomplete))
+            ]
+        case "compaction":
+            return [ChatItem(id: id, kind: .compacted)]
+        case "assistant":
+            let parts = raw["content"] as? [[String: Any]] ?? raw["parts"] as? [[String: Any]] ?? []
+            return assistantItems(id: id, parts: parts)
         default:
-            return nil
+            return []
         }
+    }
+
+    public static func chatItems(fromJSON data: Data) -> [ChatItem] {
+        messagePage(fromJSON: data).rows.flatMap(chatItems(from:))
+    }
+
+    public static func messagePage(fromJSON data: Data) -> MessagePage {
+        let json = try? JSONSerialization.jsonObject(with: data)
+        if let root = json as? [String: Any] {
+            let rows = root["data"] as? [[String: Any]] ?? []
+            return MessagePage(rows: rows, nextCursor: nextCursor(from: root["cursor"]))
+        }
+        if let rows = json as? [[String: Any]] {
+            return MessagePage(rows: rows)
+        }
+        return MessagePage()
+    }
+
+    public static func messageID(from raw: [String: Any]) -> String? {
+        if let id = raw["id"] as? String, !id.isEmpty { return id }
+        if let info = raw["info"] as? [String: Any], let id = info["id"] as? String, !id.isEmpty {
+            return id
+        }
+        return nil
+    }
+
+    public static func appendingUniqueNewestFirst(
+        _ existing: [[String: Any]],
+        page: [[String: Any]]
+    ) -> (rows: [[String: Any]], added: Int) {
+        var seen = Set(existing.compactMap(messageID(from:)))
+        var rows = existing
+        var added = 0
+        for row in page {
+            guard let id = messageID(from: row), seen.insert(id).inserted else { continue }
+            rows.append(row)
+            added += 1
+        }
+        return (rows, added)
+    }
+
+    public static func chronologicalChatItems(fromNewestFirst rows: [[String: Any]]) -> [ChatItem] {
+        rows.reversed().flatMap(chatItems(from:))
+    }
+
+    private static func nextCursor(from raw: Any?) -> String? {
+        if let value = raw as? String, !value.isEmpty { return value }
+        if let object = raw as? [String: Any] {
+            let value = JSONValue.string(object, "next")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return value.isEmpty ? nil : value
+        }
+        return nil
+    }
+
+    private static func userText(_ text: String?, parts: [OCContentPart]) -> String {
+        let direct = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !direct.isEmpty { return text ?? "" }
+        return parts.compactMap { part -> String? in
+            guard part.type == "text" else { return nil }
+            return part.text
+        }.joined()
+    }
+
+    private static func userText(_ text: String?, parts: [[String: Any]]) -> String {
+        let direct = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !direct.isEmpty { return text ?? "" }
+        return parts.compactMap { part -> String? in
+            guard (part["type"] as? String) == "text" else { return nil }
+            return part["text"] as? String
+        }.joined()
+    }
+
+    private static func assistantItems(id: String, parts: [OCContentPart]) -> [ChatItem] {
+        let text = parts.compactMap { part -> String? in
+            guard part.type == "text" else { return nil }
+            return part.text
+        }.joined()
+        let tools = parts.compactMap { part -> ToolItem? in
+            guard part.type == "tool" else { return nil }
+            return toolItem(id: part.id ?? UUID().uuidString, name: part.name ?? "tool", state: part.state)
+        }
+        let compacted = parts.contains { $0.type == "compaction" }
+        var items: [ChatItem] = []
+        if !text.isEmpty || !tools.isEmpty {
+            items.append(
+                ChatItem(
+                    id: id,
+                    kind: .assistant(
+                        text: text,
+                        tools: tools,
+                        thinking: "",
+                        incomplete: ChatLogic.hasRunningTools(tools)
+                    )
+                )
+            )
+        }
+        if compacted {
+            items.append(ChatItem(id: "\(id)-compacted", kind: .compacted))
+        }
+        return items
+    }
+
+    private static func assistantItems(id: String, parts: [[String: Any]]) -> [ChatItem] {
+        let text = parts.compactMap { part -> String? in
+            guard (part["type"] as? String) == "text" else { return nil }
+            return part["text"] as? String
+        }.joined()
+        let tools = parts.compactMap { part -> ToolItem? in
+            guard (part["type"] as? String) == "tool" else { return nil }
+            return toolItem(
+                id: (part["id"] as? String) ?? UUID().uuidString,
+                name: (part["name"] as? String) ?? "tool",
+                state: part["state"] as? [String: Any]
+            )
+        }
+        let compacted = parts.contains { ($0["type"] as? String) == "compaction" }
+        var items: [ChatItem] = []
+        if !text.isEmpty || !tools.isEmpty {
+            items.append(
+                ChatItem(
+                    id: id,
+                    kind: .assistant(
+                        text: text,
+                        tools: tools,
+                        thinking: "",
+                        incomplete: ChatLogic.hasRunningTools(tools)
+                    )
+                )
+            )
+        }
+        if compacted {
+            items.append(ChatItem(id: "\(id)-compacted", kind: .compacted))
+        }
+        return items
+    }
+
+    private static func flatten(_ raw: [String: Any]) -> [String: Any] {
+        var result = raw
+        if let info = raw["info"] as? [String: Any] {
+            for (key, value) in info where result[key] == nil {
+                result[key] = value
+            }
+        }
+        if result["content"] == nil, let parts = raw["parts"] {
+            result["content"] = parts
+        }
+        if result["type"] == nil {
+            result["type"] = (result["role"] as? String) ?? (raw["role"] as? String)
+        }
+        if result["id"] == nil, let info = raw["info"] as? [String: Any] {
+            result["id"] = info["id"]
+        }
+        return result
     }
 
     public static func toolItem(id: String, name: String, state: OCToolState?) -> ToolItem {
