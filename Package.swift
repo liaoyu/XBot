@@ -21,7 +21,8 @@ let package = Package(
             exclude: ["Info.plist", "Core"],
             linkerSettings: [
                 .linkedFramework("AppKit"),
-                .linkedFramework("SwiftUI")
+                .linkedFramework("SwiftUI"),
+                .linkedFramework("UserNotifications")
             ]
         ),
         .executableTarget(

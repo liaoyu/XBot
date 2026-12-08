@@ -191,7 +191,7 @@ private struct SelectableTextView: NSViewRepresentable {
         tv.backgroundColor = .clear
         tv.isEditable = false
         tv.isSelectable = true
-        tv.isRichText = style != .plain
+        tv.isRichText = true
         tv.importsGraphics = false
         tv.allowsUndo = false
         tv.isHorizontallyResizable = false
@@ -284,10 +284,9 @@ private struct SelectableTextView: NSViewRepresentable {
     private func apply(_ tv: FittingTextView) {
         let font = Self.bodyFont
         let color = Theme.NS.text
-        tv.isRichText = style != .plain
 
         guard tv.sourceText != text || tv.sourceStyle != style else {
-            if style == .plain {
+            if style == .plain, tv.hasLinks != true {
                 tv.font = font
                 tv.textColor = color
             }
@@ -299,10 +298,22 @@ private struct SelectableTextView: NSViewRepresentable {
         tv.hasLinks = nil
         switch style {
         case .plain:
-            tv.string = text
-            tv.font = font
-            tv.textColor = color
+            let ns = NSMutableAttributedString(string: text, attributes: [
+                .font: font,
+                .foregroundColor: color,
+            ])
+            let linked = Linkify.apply(to: ns)
+            tv.isRichText = linked
+            tv.hasLinks = linked
+            if linked {
+                tv.textStorage?.setAttributedString(ns)
+            } else {
+                tv.string = text
+                tv.font = font
+                tv.textColor = color
+            }
         case .prose, .table:
+            tv.isRichText = true
             if let attributed {
                 tv.textStorage?.setAttributedString(attributed)
             } else {
@@ -518,12 +529,24 @@ private final class FittingTextView: NSTextView {
     }
 
     private func link(at point: NSPoint) -> Any? {
-        let length = (string as NSString).length
-        guard length > 0, bounds.contains(point) else { return nil }
-        let index = characterIndex(at: point)
-        let clamped = min(max(index, 0), length - 1)
-        var effective = NSRange()
-        return textStorage?.attribute(.link, at: clamped, effectiveRange: &effective)
+        guard let layout = layoutManager, let container = textContainer, let storage = textStorage else {
+            return nil
+        }
+        let length = storage.length
+        guard length > 0 else { return nil }
+
+        let origin = textContainerOrigin
+        let location = NSPoint(x: point.x - origin.x, y: point.y - origin.y)
+        var fraction: CGFloat = 1
+        let glyphIndex = layout.glyphIndex(for: location, in: container, fractionOfDistanceThroughGlyph: &fraction)
+        guard glyphIndex < layout.numberOfGlyphs else { return nil }
+
+        let used = layout.lineFragmentUsedRect(forGlyphAt: glyphIndex, effectiveRange: nil, withoutAdditionalLayout: true)
+        guard used.insetBy(dx: -2, dy: -3).contains(location) else { return nil }
+
+        let charIndex = layout.characterIndexForGlyph(at: glyphIndex)
+        guard charIndex < length else { return nil }
+        return storage.attribute(.link, at: charIndex, effectiveRange: nil)
     }
 
     private func openLink(at point: NSPoint) {
@@ -617,6 +640,7 @@ private struct ChatScroll<Content: View>: NSViewRepresentable {
     var onJumpVisibilityChange: (Bool) -> Void
     @ViewBuilder var content: Content
     @EnvironmentObject private var store: AppStore
+    @EnvironmentObject private var flights: ImageFlightStore
     @Environment(\.openImagePreview) private var openImagePreview
 
     func makeCoordinator() -> Coordinator {
@@ -714,6 +738,7 @@ private struct ChatScroll<Content: View>: NSViewRepresentable {
         AnyView(
             content
                 .environmentObject(store)
+                .environmentObject(flights)
                 .environment(\.openImagePreview, openImagePreview)
                 .fixedSize(horizontal: false, vertical: true)
                 .background(
@@ -1169,47 +1194,10 @@ private final class ChatDocumentView: NSView {
     }
 }
 
-struct ImagePreviewRequest: Equatable {
-    var images: [ChatAttachment]
-    var index: Int
-}
-
-private struct OpenImagePreviewKey: EnvironmentKey {
-    static let defaultValue: (ImagePreviewRequest) -> Void = { _ in }
-}
-
-extension EnvironmentValues {
-    var openImagePreview: (ImagePreviewRequest) -> Void {
-        get { self[OpenImagePreviewKey.self] }
-        set { self[OpenImagePreviewKey.self] = newValue }
-    }
-}
-
-struct AttachmentPreview: View {
-    var file: ChatAttachment
-    var size: CGFloat = 72
-
-    var body: some View {
-        if file.isImage, let image = AttachmentImage.load(file) {
-            Image(nsImage: image)
-                .resizable()
-                .aspectRatio(contentMode: .fill)
-                .frame(width: size, height: size)
-                .clipped()
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        } else {
-            Image(systemName: file.isImage ? "photo" : "doc")
-                .font(.system(size: size > 36 ? 18 : 12, weight: .semibold))
-                .foregroundStyle(Theme.textMuted)
-                .frame(width: size, height: size)
-                .background(Theme.faint, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        }
-    }
-}
-
 private struct AttachmentStrip: View {
     var files: [ChatAttachment]
     @Environment(\.openImagePreview) private var openImagePreview
+    @EnvironmentObject private var flights: ImageFlightStore
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
@@ -1219,7 +1207,13 @@ private struct AttachmentStrip: View {
                 HStack(spacing: 6) {
                     ForEach(Array(images.enumerated()), id: \.element.id) { index, file in
                         Button {
-                            openImagePreview(ImagePreviewRequest(images: images, index: index))
+                            openImagePreview(
+                                ImagePreviewRequest(
+                                    images: images,
+                                    index: index,
+                                    origin: flights.origin(for: file.id)
+                                )
+                            )
                         } label: {
                             AttachmentPreview(file: file, size: 88)
                         }
@@ -1245,138 +1239,6 @@ private struct AttachmentStrip: View {
                 .padding(.vertical, 6)
                 .background(Theme.surfaceRaised, in: Capsule())
             }
-        }
-    }
-}
-
-struct ImageLightbox: View {
-    var images: [ChatAttachment]
-    @Binding var index: Int
-    var onClose: () -> Void
-    @State private var keyMonitor: Any?
-
-    private var current: ChatAttachment? {
-        images.indices.contains(index) ? images[index] : nil
-    }
-
-    var body: some View {
-        ZStack {
-            Color.black.opacity(0.78)
-                .ignoresSafeArea()
-                .onTapGesture(perform: onClose)
-
-            if let current, let image = AttachmentImage.load(current) {
-                Image(nsImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .padding(48)
-                    .onTapGesture {}
-                    .contextMenu {
-                        Button("复制") {
-                            AttachmentImage.copy(current)
-                        }
-                    }
-            } else if let current {
-                VStack(spacing: 10) {
-                    Image(systemName: "photo")
-                        .font(.system(size: 28, weight: .semibold))
-                    Text(current.name)
-                        .font(.system(size: 13))
-                }
-                .foregroundStyle(.white.opacity(0.8))
-            }
-
-            VStack(spacing: 0) {
-                HStack(spacing: 12) {
-                    Text(current?.name ?? "")
-                        .font(.system(size: 13, weight: .medium))
-                        .lineLimit(1)
-                    if images.count > 1 {
-                        Text("\(index + 1) / \(images.count)")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.7))
-                    }
-                    Spacer(minLength: 8)
-                    Button(action: onClose) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 28, height: 28)
-                            .background(Color.white.opacity(0.16), in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("关闭")
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 20)
-                .padding(.top, 16)
-                Spacer()
-            }
-
-            if images.count > 1 {
-                HStack {
-                    lightboxNav(symbol: "chevron.left", enabled: index > 0, action: previous)
-                    Spacer()
-                    lightboxNav(symbol: "chevron.right", enabled: index < images.count - 1, action: next)
-                }
-                .padding(.horizontal, 18)
-            }
-        }
-        .onAppear { installKeys() }
-        .onDisappear { removeKeys() }
-    }
-
-    private func lightboxNav(symbol: String, enabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 36, height: 36)
-                .background(Color.white.opacity(enabled ? 0.18 : 0.08), in: Circle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.35)
-    }
-
-    private func previous() {
-        if index > 0 { index -= 1 }
-    }
-
-    private func next() {
-        if index < images.count - 1 { index += 1 }
-    }
-
-    private func installKeys() {
-        removeKeys()
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "c" {
-                if let current {
-                    AttachmentImage.copy(current)
-                }
-                return nil
-            }
-            switch event.keyCode {
-            case 53:
-                onClose()
-                return nil
-            case 123:
-                previous()
-                return nil
-            case 124:
-                next()
-                return nil
-            default:
-                return event
-            }
-        }
-    }
-
-    private func removeKeys() {
-        if let keyMonitor {
-            NSEvent.removeMonitor(keyMonitor)
-            self.keyMonitor = nil
         }
     }
 }

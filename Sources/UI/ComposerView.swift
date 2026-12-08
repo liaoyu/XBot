@@ -210,6 +210,7 @@ private struct DraftAttachmentChip: View {
     var onRemove: () -> Void
     @EnvironmentObject private var store: AppStore
     @Environment(\.openImagePreview) private var openImagePreview
+    @EnvironmentObject private var flights: ImageFlightStore
 
     var body: some View {
         HStack(spacing: 6) {
@@ -247,7 +248,13 @@ private struct DraftAttachmentChip: View {
         guard file.isImage else { return }
         let images = store.draftAttachments.filter(\.isImage)
         guard let index = images.firstIndex(where: { $0.id == file.id }) else { return }
-        openImagePreview(ImagePreviewRequest(images: images, index: index))
+        openImagePreview(
+            ImagePreviewRequest(
+                images: images,
+                index: index,
+                origin: flights.origin(for: file.id)
+            )
+        )
     }
 }
 

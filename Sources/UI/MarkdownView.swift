@@ -566,6 +566,7 @@ enum MarkdownAttributed {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         let attr = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
         let ns = NSMutableAttributedString(attr)
+        Linkify.apply(to: ns)
         let full = NSRange(location: 0, length: ns.length)
         ns.enumerateAttributes(in: full, options: []) { attributes, range, _ in
             var next = attributes

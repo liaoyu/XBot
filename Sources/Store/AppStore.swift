@@ -115,6 +115,10 @@ final class AppStore: ObservableObject {
             return (bot.id, preview)
         })
         hydrateSessionOwners()
+        TaskNotifier.shared.prepare()
+        TaskNotifier.shared.onOpen = { [weak self] botID, sessionID in
+            self?.openConversation(botID: botID, sessionID: sessionID)
+        }
         events.onEvent = { [weak self] type, data in
             Task { @MainActor in
                 self?.handleEvent(type: type, data: data)
@@ -169,6 +173,31 @@ final class AppStore: ObservableObject {
         errorMessage = nil
         let token = bumpLoad(bot.id)
         Task { await refreshSessions(for: bot.id, token: token) }
+    }
+
+    func openConversation(botID: UUID, sessionID: String) {
+        guard bots.contains(where: { $0.id == botID }) else { return }
+        userPickedBot = true
+        errorMessage = nil
+        selectedBotID = botID
+        rememberSession(sessionID, botID: botID)
+        mutateChat(botID: botID) { chat in
+            chat.sessionID = sessionID
+            chat.prefersNewConversation = false
+            if !chat.sessions.contains(where: { $0.id == sessionID }) {
+                chat.sessions.insert(OCSession(id: sessionID), at: 0)
+            }
+            if chat.pendingForm?.sessionID != sessionID {
+                chat.pendingForm = nil
+            }
+            if chat.sendingSessionID != sessionID {
+                chat.draftText = ""
+                chat.draftTools = []
+                chat.showWorking = false
+            }
+        }
+        updatePreview(for: botID)
+        Task { await refreshSessions(for: botID, token: bumpLoad(botID)) }
     }
 
     func createBot() {
@@ -943,6 +972,18 @@ final class AppStore: ObservableObject {
             }
         case "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted":
             workingTasks[botID]?.cancel()
+            let outcome: TaskNotice.Outcome
+            switch type {
+            case "session.execution.failed":
+                outcome = .failed
+            case "session.execution.interrupted":
+                outcome = .interrupted
+            default:
+                outcome = .succeeded
+            }
+            let botName = bots.first(where: { $0.id == botID })?.name ?? "XBot"
+            let sessionTitle = chats[botID]?.sessions.first(where: { $0.id == sessionID })?.title
+            let draftPreview = chats[botID]?.draftText
             Task {
                 mutateChat(botID: botID) { chat in
                     if chat.sendingSessionID == sessionID {
@@ -963,6 +1004,14 @@ final class AppStore: ObservableObject {
                 }
                 updatePreview(for: botID)
                 touch(botID, at: Date())
+                notifyTaskFinished(
+                    botID: botID,
+                    sessionID: sessionID,
+                    botName: botName,
+                    sessionTitle: sessionTitle,
+                    draftPreview: draftPreview,
+                    outcome: outcome
+                )
             }
         default:
             break
@@ -1296,6 +1345,27 @@ final class AppStore: ObservableObject {
         for sessionID in targets {
             try? await client.deleteSession(sessionID: sessionID)
         }
+    }
+
+    private func notifyTaskFinished(
+        botID: UUID,
+        sessionID: String,
+        botName: String,
+        sessionTitle: String?,
+        draftPreview: String?,
+        outcome: TaskNotice.Outcome
+    ) {
+        let watching = selectedBotID == botID && chats[botID]?.sessionID == sessionID
+        guard TaskNotice.shouldAlert(appActive: NSApp.isActive, viewingSession: watching) else { return }
+        let preview = ChatLogic.lastPreview(from: chats[botID]?.messages ?? []) ?? draftPreview
+        let body = TaskNotice.body(sessionTitle: sessionTitle, preview: preview, outcome: outcome)
+        guard !body.isEmpty else { return }
+        TaskNotifier.shared.post(
+            title: TaskNotice.title(botName: botName),
+            body: body,
+            botID: botID,
+            sessionID: sessionID
+        )
     }
 
     private func owner(for sessionID: String) -> UUID? {

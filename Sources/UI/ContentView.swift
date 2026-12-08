@@ -4,6 +4,7 @@ import XBotCore
 
 struct ContentView: View {
     @EnvironmentObject private var store: AppStore
+    @StateObject private var flights = ImageFlightStore()
     @State private var showingSessions = false
     @State private var confirmClearSessions = false
     @State private var imagePreview: ImagePreviewRequest?
@@ -58,11 +59,22 @@ struct ContentView: View {
                         get: { imagePreview?.index ?? preview.index },
                         set: { imagePreview?.index = $0 }
                     ),
-                    onClose: { imagePreview = nil }
+                    origin: preview.origin,
+                    onDismissed: {
+                        flights.previewingID = nil
+                        imagePreview = nil
+                    }
                 )
             }
         }
-        .environment(\.openImagePreview) { imagePreview = $0 }
+        .environmentObject(flights)
+        .environment(\.openImagePreview) { request in
+            var next = request
+            if next.origin == nil, next.images.indices.contains(next.index) {
+                next.origin = flights.origin(for: next.images[next.index].id)
+            }
+            imagePreview = next
+        }
         .sheet(item: $store.editorBot) { bot in
             BotEditorView(bot: bot, isNew: !store.bots.contains { $0.id == bot.id })
                 .environmentObject(store)
