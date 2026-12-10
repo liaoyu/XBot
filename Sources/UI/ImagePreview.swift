@@ -157,24 +157,28 @@ struct AttachmentPreview: View {
     var file: ChatAttachment
     var size: CGFloat = 72
 
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+    }
+
     var body: some View {
-        Group {
-            if file.isImage, let image = AttachmentImage.load(file) {
-                Image(nsImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .frame(width: size, height: size)
-                    .clipped()
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            } else {
-                Image(systemName: file.isImage ? "photo" : "doc")
-                    .font(.system(size: size > 36 ? 18 : 12, weight: .semibold))
-                    .foregroundStyle(Theme.textMuted)
-                    .frame(width: size, height: size)
-                    .background(Theme.faint, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        shape
+            .fill(file.isImage ? Color.clear : Theme.faint)
+            .frame(width: size, height: size)
+            .overlay {
+                if file.isImage, let image = AttachmentImage.load(file) {
+                    Image(nsImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                } else {
+                    Image(systemName: file.isImage ? "photo" : "doc")
+                        .font(.system(size: size > 36 ? 18 : 12, weight: .semibold))
+                        .foregroundStyle(Theme.textMuted)
+                }
             }
-        }
-        .modifier(ImageFlightSource(id: file.id, radius: 8, fill: true, enabled: file.isImage))
+            .clipShape(shape)
+            .contentShape(shape)
+            .modifier(ImageFlightSource(id: file.id, radius: 8, fill: true, enabled: file.isImage))
     }
 }
 
@@ -191,6 +195,7 @@ private struct ImageFlightSource: ViewModifier {
                 .opacity(flights.previewingID == id ? 0 : 1)
                 .background {
                     FrameProbe(id: id, radius: radius, fill: fill)
+                        .allowsHitTesting(false)
                 }
         } else {
             content
@@ -612,9 +617,9 @@ private struct LightboxChrome: View {
 
             if model.count > 1 {
                 HStack {
-                    nav(symbol: "chevron.left", enabled: model.index > 0, action: onPrevious)
+                    nav(symbol: "chevron.left", action: onPrevious)
                     Spacer()
-                    nav(symbol: "chevron.right", enabled: model.index < model.count - 1, action: onNext)
+                    nav(symbol: "chevron.right", action: onNext)
                 }
                 .padding(.horizontal, 18)
                 .allowsHitTesting(interactive)
@@ -624,17 +629,15 @@ private struct LightboxChrome: View {
         .background(Color.clear)
     }
 
-    private func nav(symbol: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+    private func nav(symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 36, height: 36)
-                .background(Color.white.opacity(enabled ? 0.18 : 0.08), in: Circle())
+                .background(Color.white.opacity(0.18), in: Circle())
         }
         .buttonStyle(.plain)
-        .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.35)
     }
 }
 
@@ -706,11 +709,13 @@ struct ImageLightbox: View {
     }
 
     private func previous() {
-        if index > 0 { index -= 1 }
+        guard images.count > 1 else { return }
+        index = (index - 1 + images.count) % images.count
     }
 
     private func next() {
-        if index < images.count - 1 { index += 1 }
+        guard images.count > 1 else { return }
+        index = (index + 1) % images.count
     }
 
     private func installKeys() {

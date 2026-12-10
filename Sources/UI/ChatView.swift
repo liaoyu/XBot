@@ -670,9 +670,7 @@ private struct ChatScroll<Content: View>: NSViewRepresentable {
         let document = ChatDocumentView(rootView: wrapped(content, heightSink: heightSink), heightSink: heightSink)
         document.postsFrameChangedNotifications = true
         heightSink.onChange = { [weak scroll] height in
-            DispatchQueue.main.async {
-                scroll?.applyContentHeight(height)
-            }
+            scroll?.applyContentHeight(height)
         }
         scroll.documentView = document
         scroll.document = document
@@ -747,6 +745,7 @@ private struct ChatScroll<Content: View>: NSViewRepresentable {
                     }
                 )
                 .onPreferenceChange(ChatHeightKey.self, perform: heightSink.update)
+                .frame(maxWidth: .infinity, alignment: .top)
         )
     }
 
@@ -1108,13 +1107,11 @@ private final class ChatNSScrollView: NSScrollView {
     }
 
     func applyContentHeight(_ height: CGFloat) {
-        guard let document else { return }
+        guard document != nil else { return }
         let width = floor(max(contentView.bounds.width, 1))
         lastWidth = width
         let frame = NSRect(x: 0, y: 0, width: width, height: max(ceil(height), 1))
-        if document.frame != frame {
-            document.frame = frame
-        }
+        setDocumentFrame(frame)
     }
 
     func syncDocument(force: Bool) {
@@ -1126,10 +1123,19 @@ private final class ChatNSScrollView: NSScrollView {
         lastWidth = width
         let height = document.measuredHeight(for: width)
         document.heightSink.lastHeight = height
-        let frame = NSRect(x: 0, y: 0, width: width, height: height)
-        if document.frame != frame {
-            document.frame = frame
-        }
+        setDocumentFrame(NSRect(x: 0, y: 0, width: width, height: height))
+    }
+
+    private func setDocumentFrame(_ frame: NSRect) {
+        guard let document, document.frame != frame else { return }
+        let origin = contentView.bounds.origin
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        document.frame = frame
+        let maxY = max(frame.height - contentView.bounds.height, 0)
+        contentView.setBoundsOrigin(NSPoint(x: origin.x, y: min(max(origin.y, 0), maxY)))
+        CATransaction.commit()
+        reflectScrolledClipView(contentView)
     }
 }
 
@@ -1172,6 +1178,7 @@ private final class ChatDocumentView: NSView {
         controller.sizingOptions = []
         let hosted = controller.view
         hosted.wantsLayer = true
+        hosted.clipsToBounds = false
         addSubview(hosted)
     }
 
@@ -1181,9 +1188,11 @@ private final class ChatDocumentView: NSView {
 
     override func layout() {
         super.layout()
-        if controller.view.frame != bounds {
-            controller.view.frame = bounds
-        }
+        guard controller.view.frame != bounds else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        controller.view.frame = bounds
+        CATransaction.commit()
     }
 
     func measuredHeight(for width: CGFloat) -> CGFloat {
@@ -1218,6 +1227,7 @@ private struct AttachmentStrip: View {
                             AttachmentPreview(file: file, size: 88)
                         }
                         .buttonStyle(.plain)
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .contextMenu {
                             Button("复制") {
                                 AttachmentImage.copy(file)
@@ -1303,7 +1313,9 @@ private struct ExecutionBlock: View {
     var tools: [ToolItem]
     var thinking: String
     var running: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded = false
+    @State private var anchoring = false
 
     private var failed: Bool {
         ChatLogic.executionFailed(tools)
@@ -1316,10 +1328,17 @@ private struct ExecutionBlock: View {
         return "思考过程 · \(tools.count) 步"
     }
 
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(.easeOut(duration: 0.15)) {
+                anchoring = true
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
                     expanded.toggle()
                 }
             } label: {
@@ -1330,8 +1349,11 @@ private struct ExecutionBlock: View {
                     }
                     Text(title)
                         .font(.system(size: 13, weight: .medium))
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                    Image(systemName: "chevron.right")
                         .font(.system(size: 10, weight: .semibold))
+                        .frame(width: 10, height: 10)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                        .animation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0), value: expanded)
                     Spacer(minLength: 0)
                 }
                 .foregroundStyle(Theme.textMuted)
@@ -1340,7 +1362,9 @@ private struct ExecutionBlock: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .background { ScrollAnchor(active: anchoring) }
             .accessibilityLabel(expanded ? "收起思考过程" : "查看思考过程")
+            .accessibilityValue(expanded ? "已展开" : "已收起")
 
             if expanded {
                 VStack(alignment: .leading, spacing: 10) {
@@ -1359,18 +1383,138 @@ private struct ExecutionBlock: View {
                 .padding(.bottom, 10)
             }
         }
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Theme.hairline, lineWidth: 1)
+        .background(Theme.surface, in: shape)
+        .clipShape(shape)
+        .overlay(shape.stroke(Theme.hairline, lineWidth: 1))
+        .onChange(of: expanded) { _, _ in
+            DispatchQueue.main.async {
+                DispatchQueue.main.async {
+                    anchoring = false
+                }
+            }
+        }
+    }
+}
+
+private struct ScrollAnchor: NSViewRepresentable {
+    var active: Bool
+
+    func makeNSView(context: Context) -> ScrollAnchorView {
+        ScrollAnchorView()
+    }
+
+    func updateNSView(_ view: ScrollAnchorView, context: Context) {
+        view.setActive(active)
+    }
+}
+
+private final class ScrollAnchorView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    private var lockedY: CGFloat?
+    private var observers: [NSObjectProtocol] = []
+    private weak var cachedScroll: ChatNSScrollView?
+
+    func setActive(_ active: Bool) {
+        if active {
+            if lockedY == nil {
+                chatScroll()?.onUserScroll?()
+                lockedY = viewportY()
+                observe()
+            }
+            restore()
+        } else {
+            lockedY = nil
+            removeObservers()
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        cachedScroll = nil
+        if window == nil {
+            removeObservers()
+        } else if lockedY != nil {
+            observe()
+            restore()
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        guard lockedY != nil else { return }
+        restore()
+    }
+
+    deinit {
+        removeObservers()
+    }
+
+    private func observe() {
+        removeObservers()
+        guard let scroll = chatScroll() else { return }
+        let restore: (Notification) -> Void = { [weak self] _ in
+            self?.restore()
+        }
+        observers.append(
+            NotificationCenter.default.addObserver(
+                forName: NSView.frameDidChangeNotification,
+                object: scroll.documentView,
+                queue: .main,
+                using: restore
+            )
         )
     }
 
+    private func removeObservers() {
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        observers = []
+    }
+
+    private func restore() {
+        guard let lockedY, let scroll = chatScroll(), let y = viewportY(in: scroll) else { return }
+        let delta = y - lockedY
+        guard abs(delta) > 0.4 else { return }
+        let clip = scroll.contentView
+        var origin = clip.bounds.origin
+        origin.y += delta
+        let maxY = max((scroll.documentView?.bounds.height ?? 0) - clip.bounds.height, 0)
+        origin.y = min(max(origin.y, 0), maxY)
+        clip.setBoundsOrigin(origin)
+        scroll.reflectScrolledClipView(clip)
+    }
+
+    private func viewportY() -> CGFloat? {
+        guard let scroll = chatScroll() else { return nil }
+        return viewportY(in: scroll)
+    }
+
+    private func viewportY(in scroll: ChatNSScrollView) -> CGFloat? {
+        let clip = scroll.contentView
+        return convert(bounds, to: clip).minY - clip.bounds.minY
+    }
+
+    private func chatScroll() -> ChatNSScrollView? {
+        if let cachedScroll { return cachedScroll }
+        var view: NSView? = self
+        while let current = view {
+            if let scroll = current as? ChatNSScrollView {
+                cachedScroll = scroll
+                return scroll
+            }
+            view = current.superview
+        }
+        return nil
+    }
 }
 
 private struct ToolStepRow: View {
     var item: ToolItem
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded = false
+    @State private var anchoring = false
 
     private var extraInput: String {
         let input = item.input.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1401,16 +1545,21 @@ private struct ToolStepRow: View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
                 guard canExpand else { return }
-                withAnimation(.easeOut(duration: 0.15)) {
+                anchoring = true
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
                     expanded.toggle()
                 }
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                    Image(systemName: "chevron.right")
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(Theme.textMuted)
                         .opacity(canExpand ? 1 : 0)
-                        .frame(width: 10)
+                        .frame(width: 10, height: 10)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                        .animation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0), value: expanded)
                     Text(item.name)
                         .font(Theme.monoFont)
                         .foregroundStyle(Theme.text)
@@ -1430,6 +1579,7 @@ private struct ToolStepRow: View {
             }
             .buttonStyle(.plain)
             .disabled(!canExpand)
+            .background { ScrollAnchor(active: anchoring) }
             .accessibilityLabel(canExpand ? (expanded ? "收起这一步" : "查看完整命令和输出") : item.name)
 
             if showsExtra {
@@ -1450,6 +1600,13 @@ private struct ToolStepRow: View {
                     }
                 }
                 .padding(.leading, 18)
+            }
+        }
+        .onChange(of: expanded) { _, _ in
+            DispatchQueue.main.async {
+                DispatchQueue.main.async {
+                    anchoring = false
+                }
             }
         }
     }
