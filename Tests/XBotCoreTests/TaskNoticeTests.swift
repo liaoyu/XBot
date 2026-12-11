@@ -30,6 +30,18 @@ enum TaskNoticeTests {
             TaskNotice.body(sessionTitle: "整理导出", preview: "oops", outcome: .interrupted),
             ""
         )
+        try expectEqual(
+            TaskNotice.body(sessionTitle: "整理导出", preview: "需求确认", outcome: .waitingForAnswer),
+            "需求确认"
+        )
+        try expectEqual(
+            TaskNotice.body(sessionTitle: "整理导出", preview: "Question", outcome: .waitingForAnswer),
+            "等待回答"
+        )
+        try expectEqual(
+            TaskNotice.body(sessionTitle: "整理导出", preview: "  ", outcome: .waitingForAnswer),
+            "等待回答"
+        )
         try expectEqual(TaskNotice.title(botName: "  助手  "), "助手")
         try expectEqual(TaskNotice.title(botName: " "), "XBot")
     }

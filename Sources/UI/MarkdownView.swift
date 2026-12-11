@@ -216,7 +216,7 @@ private struct MarkdownTableView: View {
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Theme.hairline, lineWidth: 1)
+                .strokeBorder(Theme.hairline, lineWidth: 1)
         )
         ViewThatFits(in: .horizontal) {
             content
@@ -248,19 +248,20 @@ enum MarkdownAttributed {
     static func tableNaturalWidth(headers: [String], rows: [[String]]) -> CGFloat {
         let columns = max(headers.count, 1)
         let numeric = Set((0..<columns).filter { isNumericColumn($0, rows: rows) })
-        return columnWidths(headers: headers, rows: rows, numeric: numeric).reduce(0, +)
+        return ceil(columnWidths(headers: headers, rows: rows, numeric: numeric).reduce(0, +))
     }
 
     static func table(headers: [String], rows: [[String]]) -> NSAttributedString {
         let columns = max(headers.count, 1)
         let numeric = Set((0..<columns).filter { isNumericColumn($0, rows: rows) })
         let widths = columnWidths(headers: headers, rows: rows, numeric: numeric)
+        let totalWidth = widths.reduce(0, +)
         let table = NSTextTable()
         table.numberOfColumns = columns
         table.collapsesBorders = true
         table.hidesEmptyCells = false
         table.layoutAlgorithm = .fixedLayoutAlgorithm
-        table.setValue(widths.reduce(0, +), type: .absoluteValueType, for: .width)
+        table.setValue(totalWidth, type: .absoluteValueType, for: .width)
 
         let result = NSMutableAttributedString()
         let lastRow = rows.count
@@ -299,12 +300,16 @@ enum MarkdownAttributed {
                 block.setBorderColor(row == 0 ? hairlineColor : rowLineColor, for: .maxY)
             }
 
+            let lineHeight = ceil(font.ascender - font.descender) + 2
             let style = NSMutableParagraphStyle()
             style.textBlocks = [block]
             style.paragraphSpacing = 0
             style.paragraphSpacingBefore = 0
-            style.lineBreakMode = .byClipping
+            style.lineBreakMode = .byTruncatingTail
             style.hyphenationFactor = 0
+            style.minimumLineHeight = lineHeight
+            style.maximumLineHeight = lineHeight
+            style.lineBreakStrategy = []
             if numeric.contains(column) {
                 style.alignment = .right
             }
@@ -333,9 +338,18 @@ enum MarkdownAttributed {
         return result
     }
 
+    private static func flattenCellText(_ markdown: String) -> String {
+        markdown
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+    }
+
     private static func cellContent(_ markdown: String, font: NSFont, color: NSColor) -> NSMutableAttributedString {
-        let content = markdownString(markdown, font: font, color: color)
-        while content.length > 0, (content.string as NSString).hasSuffix("\n") {
+        let content = markdownString(flattenCellText(markdown), font: font, color: color)
+        while content.length > 0 {
+            let last = (content.string as NSString).character(at: content.length - 1)
+            guard last == 10 || last == 13 else { break }
             content.deleteCharacters(in: NSRange(location: content.length - 1, length: 1))
         }
         if content.length == 0 {
@@ -347,14 +361,17 @@ enum MarkdownAttributed {
         return content
     }
 
+    private static let tableCellPaddingX: CGFloat = 12
+    private static let tableColumnSlack: CGFloat = 10
+
     private static func columnWidths(headers: [String], rows: [[String]], numeric: Set<Int>) -> [CGFloat] {
         let columns = max(headers.count, 1)
         let headerFont = tableHeaderFont
         let cellFont = tableCellFont
-        var widths = Array(repeating: CGFloat(36), count: columns)
+        var widths = Array(repeating: CGFloat(44), count: columns)
         func consider(_ text: String, column: Int, font: NSFont) {
             let cap: CGFloat = numeric.contains(column) ? 160 : 520
-            let attributed = markdownString(text, font: font, color: .black)
+            let attributed = markdownString(flattenCellText(text), font: font, color: .black)
             let measured = measureLineWidth(attributed)
             widths[column] = max(widths[column], min(measured, cap))
         }
@@ -366,23 +383,16 @@ enum MarkdownAttributed {
                 consider(text, column: column, font: cellFont)
             }
         }
-        return widths.map { $0 + 28 }
+        return widths.map { ceil($0) + tableCellPaddingX * 2 + tableColumnSlack }
     }
 
     private static func measureLineWidth(_ attributed: NSAttributedString) -> CGFloat {
         guard attributed.length > 0 else { return 0 }
-        let storage = NSTextStorage(attributedString: attributed)
-        let layout = NSLayoutManager()
-        let container = NSTextContainer(size: NSSize(
-            width: CGFloat.greatestFiniteMagnitude,
-            height: CGFloat.greatestFiniteMagnitude
-        ))
-        container.lineFragmentPadding = 0
-        container.lineBreakMode = .byClipping
-        layout.addTextContainer(container)
-        storage.addLayoutManager(layout)
-        layout.ensureLayout(for: container)
-        return ceil(layout.usedRect(for: container).width)
+        let bounds = attributed.boundingRect(
+            with: NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading, .usesDeviceMetrics]
+        )
+        return ceil(bounds.width) + 2
     }
 
     private static func isNumericColumn(_ column: Int, rows: [[String]]) -> Bool {
@@ -572,13 +582,17 @@ enum MarkdownAttributed {
         let full = NSRange(location: 0, length: ns.length)
         ns.enumerateAttributes(in: full, options: []) { attributes, range, _ in
             var next = attributes
-            if let existing = attributes[.font] as? NSFont {
-                let traits = existing.fontDescriptor.symbolicTraits.intersection([.bold, .italic])
-                let descriptor = font.fontDescriptor.withSymbolicTraits(traits)
-                next[.font] = NSFont(descriptor: descriptor, size: font.pointSize) ?? font
-            } else {
-                next[.font] = font
+            let intent = Self.inlineIntent(from: attributes)
+            // TextKit maps leftover `.code` intent onto a hidden monospaced face
+            // whose CJK glyphs have zero advance, so `"安能"` renders as `""`.
+            next.removeValue(forKey: .inlinePresentationIntent)
+            if var leftover = intent {
+                leftover.remove(.code)
+                if !leftover.isEmpty {
+                    next[.inlinePresentationIntent] = leftover
+                }
             }
+            next[.font] = styledFont(base: font, existing: attributes[.font] as? NSFont, intent: intent)
             if attributes[.link] == nil {
                 next[.foregroundColor] = color
             } else {
@@ -590,6 +604,36 @@ enum MarkdownAttributed {
             ns.setAttributes(next, range: range)
         }
         return ns
+    }
+
+    private static func inlineIntent(from attributes: [NSAttributedString.Key: Any]) -> InlinePresentationIntent? {
+        let value = attributes[.inlinePresentationIntent]
+        if let intent = value as? InlinePresentationIntent { return intent }
+        if let raw = value as? UInt { return InlinePresentationIntent(rawValue: raw) }
+        if let number = value as? NSNumber { return InlinePresentationIntent(rawValue: number.uintValue) }
+        return nil
+    }
+
+    private static func styledFont(
+        base: NSFont,
+        existing: NSFont?,
+        intent: InlinePresentationIntent?
+    ) -> NSFont {
+        var traits = existing?.fontDescriptor.symbolicTraits.intersection([.bold, .italic]) ?? []
+        if let intent {
+            if intent.contains(.stronglyEmphasized) { traits.insert(.bold) }
+            if intent.contains(.emphasized) { traits.insert(.italic) }
+        }
+        if intent?.contains(.code) == true {
+            let weight: NSFont.Weight = traits.contains(.bold) ? .semibold : .regular
+            let mono = NSFont.monospacedSystemFont(ofSize: base.pointSize, weight: weight)
+            guard traits.contains(.italic) else { return mono }
+            let descriptor = mono.fontDescriptor.withSymbolicTraits(.italic)
+            return NSFont(descriptor: descriptor, size: mono.pointSize) ?? mono
+        }
+        guard !traits.isEmpty else { return base }
+        let descriptor = base.fontDescriptor.withSymbolicTraits(traits)
+        return NSFont(descriptor: descriptor, size: base.pointSize) ?? base
     }
 
     private static let bodyFont = NSFont.systemFont(ofSize: 14)

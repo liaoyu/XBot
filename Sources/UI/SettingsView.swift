@@ -232,7 +232,15 @@ struct SettingsView: View {
                         modelRow(nil, title: Self.defaultTitle, subtitle: "由本机配置决定")
                             .padding(.bottom, 4)
                     }
-                    ForEach(filteredGroups, id: \.provider) { group in
+                    ForEach(Array(filteredGroups.enumerated()), id: \.element.provider) { index, group in
+                        if index > 0 {
+                            Rectangle()
+                                .fill(Theme.hairline)
+                                .frame(height: 1)
+                                .padding(.horizontal, 10)
+                                .padding(.top, 8)
+                                .padding(.bottom, 2)
+                        }
                         Section {
                             ForEach(group.models) { model in
                                 modelRow(model, title: model.name, subtitle: model.modelID)
@@ -292,10 +300,10 @@ struct SettingsView: View {
     private func sectionHeader(_ title: String, count: Int) -> some View {
         HStack(spacing: 6) {
             Text(title)
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Theme.textMuted)
             Text("\(count)")
-                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                .font(.system(size: 13, weight: .medium).monospacedDigit())
                 .foregroundStyle(Theme.textMuted.opacity(0.8))
             Spacer()
         }

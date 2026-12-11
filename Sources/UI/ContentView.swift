@@ -215,7 +215,7 @@ struct ContentView: View {
         }
         .padding(8)
         .frame(width: 260)
-        .background(Theme.bg)
+        .themedPopoverSurface()
     }
 
     private func sessionActionRow(title: String, symbol: String) -> some View {

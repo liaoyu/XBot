@@ -270,13 +270,17 @@ struct SelectableText: View {
     var minWidth: CGFloat? = nil
 
     var body: some View {
-        SelectableTextView(text: text, style: style, attributed: attributed, minWidth: minWidth)
+        let view = SelectableTextView(text: text, style: style, attributed: attributed, minWidth: minWidth)
             .frame(
                 minWidth: minWidth,
                 maxWidth: style == .table ? minWidth : .infinity,
                 alignment: .leading
             )
-            .clipped()
+        if style == .table {
+            view
+        } else {
+            view.clipped()
+        }
     }
 }
 
@@ -298,12 +302,12 @@ private struct SelectableTextView: NSViewRepresentable {
         tv.isHorizontallyResizable = false
         tv.isVerticallyResizable = false
         tv.autoresizingMask = []
-        tv.clipsToBounds = true
+        tv.clipsToBounds = false
         tv.textContainerInset = .zero
         tv.textContainer?.lineFragmentPadding = 0
         tv.textContainer?.widthTracksTextView = false
         tv.textContainer?.heightTracksTextView = false
-        tv.textContainer?.lineBreakMode = .byWordWrapping
+        tv.textContainer?.lineBreakMode = style == .table ? .byClipping : .byWordWrapping
         tv.minSize = .zero
         tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         tv.font = Self.bodyFont
@@ -331,7 +335,7 @@ private struct SelectableTextView: NSViewRepresentable {
         let tv = host.textView
         let width: CGFloat
         if style == .table {
-            width = minWidth ?? TextMeasureCache.width[text] ?? 1
+            width = ceil(minWidth ?? TextMeasureCache.width[text] ?? 1)
         } else {
             let raw = proposal.width ?? host.bounds.width
             if !raw.isFinite || raw <= 1 || raw > 4000 {
@@ -345,7 +349,12 @@ private struct SelectableTextView: NSViewRepresentable {
             return CGSize(width: width, height: cached)
         }
         let string = tv.attributedString()
-        let height = Self.measure(string, width: width, extra: style == .table ? 0 : 2)
+        let height = Self.measure(
+            string,
+            width: width,
+            extra: style == .table ? 0 : 2,
+            wrapping: style != .table
+        )
         TextMeasureCache.height[key] = height
         host.measuredHeight = height
         if style == .table, minWidth == nil {
@@ -354,13 +363,18 @@ private struct SelectableTextView: NSViewRepresentable {
         return CGSize(width: width, height: height)
     }
 
-    static func measure(_ string: NSAttributedString, width: CGFloat, extra: CGFloat = 2) -> CGFloat {
+    static func measure(
+        _ string: NSAttributedString,
+        width: CGFloat,
+        extra: CGFloat = 2,
+        wrapping: Bool = true
+    ) -> CGFloat {
         guard string.length > 0, width > 1 else { return 18 }
         let storage = NSTextStorage(attributedString: string)
         let layout = NSLayoutManager()
         let container = NSTextContainer(size: NSSize(width: width, height: CGFloat.greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
-        container.lineBreakMode = .byWordWrapping
+        container.lineBreakMode = wrapping ? .byWordWrapping : .byClipping
         container.widthTracksTextView = false
         container.heightTracksTextView = false
         layout.addTextContainer(container)
@@ -386,6 +400,8 @@ private struct SelectableTextView: NSViewRepresentable {
         let font = Self.bodyFont
         let color = Theme.NS.text
 
+        tv.tableMinWidth = style == .table ? minWidth : nil
+        tv.textContainer?.lineBreakMode = style == .table ? .byClipping : .byWordWrapping
         guard tv.sourceText != text || tv.sourceStyle != style else {
             if style == .plain, tv.hasLinks != true {
                 tv.font = font
@@ -433,7 +449,8 @@ private final class TextHost: NSView {
     init(textView: FittingTextView) {
         self.textView = textView
         super.init(frame: .zero)
-        clipsToBounds = true
+        clipsToBounds = false
+        wantsLayer = true
         addSubview(textView)
     }
 
@@ -446,12 +463,19 @@ private final class TextHost: NSView {
         if textView.frame != bounds {
             textView.frame = bounds
         }
-        let width = max(bounds.width, 1)
+        let width = max(bounds.width, textView.tableMinWidth ?? 0, 1)
         if textView.textContainer?.containerSize.width != width {
             textView.textContainer?.containerSize = NSSize(
                 width: width,
                 height: CGFloat.greatestFiniteMagnitude
             )
+        }
+        let table = textView.sourceStyle == .table
+        let radius: CGFloat = table ? 12 : 0
+        if layer?.cornerRadius != radius {
+            layer?.cornerRadius = radius
+            layer?.cornerCurve = .continuous
+            layer?.masksToBounds = table
         }
     }
 }
@@ -470,6 +494,7 @@ private enum TextMeasureCache {
 private final class FittingTextView: NSTextView {
     var sourceText = ""
     var sourceStyle: SelectableText.Style?
+    var tableMinWidth: CGFloat?
     private var selectionAnchor = NSRange(location: 0, length: 0)
     private var hoverTracking: NSTrackingArea?
 

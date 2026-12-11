@@ -143,9 +143,12 @@ final class AppStore: ObservableObject {
         Self.applyAppAppearance(appearance)
         selectedModel = Self.loadModel()
         bots = Self.ranked(BotStore.load())
-        selectedBotID = bots.first?.id
-        if let id = selectedBotID {
-            chats[id] = BotChat(isLoadingHistory: true)
+        if let bot = bots.first {
+            selectedBotID = bot.id
+            chats[bot.id] = BotChat(
+                isLoadingHistory: !bot.prefersNewConversation,
+                prefersNewConversation: bot.prefersNewConversation
+            )
         }
         botPreviews = Dictionary(uniqueKeysWithValues: bots.compactMap { bot in
             guard let preview = bot.preview, !preview.isEmpty else { return nil }
@@ -222,6 +225,7 @@ final class AppStore: ObservableObject {
         errorMessage = nil
         selectedBotID = botID
         rememberSession(sessionID, botID: botID)
+        persistPrefersNewConversation(false, for: botID)
         mutateChat(botID: botID) { chat in
             chat.sessionID = sessionID
             chat.prefersNewConversation = false
@@ -352,7 +356,7 @@ final class AppStore: ObservableObject {
             for session in mine {
                 sessionOwners[session.id] = botID
             }
-            let keepBlank = chats[botID]?.prefersNewConversation == true
+            let keepBlank = wantsBlankConversation(botID)
                 && chats[botID]?.sessionID == nil
                 && chats[botID]?.isSending != true
             let currentID = chats[botID]?.sessionID
@@ -369,7 +373,7 @@ final class AppStore: ObservableObject {
             }
             mutateChat(botID: botID) { chat in
                 chat.sessions = mine
-                if chat.prefersNewConversation, chat.sessionID == nil {
+                if wantsBlankConversation(botID), chat.sessionID == nil {
                     chat.isLoadingHistory = false
                     return
                 }
@@ -406,6 +410,7 @@ final class AppStore: ObservableObject {
     func selectSession(_ session: OCSession) {
         guard let botID = selectedBotID else { return }
         rememberSession(session.id, botID: botID)
+        persistPrefersNewConversation(false, for: botID)
         let keepDraft = currentChat.isSending && currentChat.sendingSessionID == session.id
         mutateChat(botID: botID) { chat in
             chat.sessionID = session.id
@@ -428,8 +433,8 @@ final class AppStore: ObservableObject {
             Task { await loadMessages(for: botID, sessionID: session.id) }
         } else {
             Task { await loadPendingForm(botID: botID, sessionID: session.id) }
+            updatePreview(for: botID)
         }
-        updatePreview(for: botID)
     }
 
     func requestNewConversation() async {
@@ -457,6 +462,7 @@ final class AppStore: ObservableObject {
             chat.prefersNewConversation = true
             chat.isLoadingHistory = false
         }
+        persistPrefersNewConversation(true, for: bot.id)
         setPreview("", for: bot.id)
         touch(bot.id, at: Date())
     }
@@ -578,29 +584,33 @@ final class AppStore: ObservableObject {
     func refreshPreviews(applyDefaultSelection: Bool = false) async {
         guard let client, connection.isReady else { return }
         let snapshot = bots
-        var results: [UUID: (preview: String?, updated: Date?, missing: [String])] = [:]
-        await withTaskGroup(of: (UUID, String?, Date?, [String]).self) { group in
+        var results: [UUID: (preview: String?, updated: Date?, missing: [String], skipped: Bool)] = [:]
+        await withTaskGroup(of: (UUID, String?, Date?, [String], Bool).self) { group in
             for bot in snapshot {
                 let id = bot.id
                 let directory = bot.directoryPath
+                let skipLatest = bot.prefersNewConversation
                 group.addTask {
                     let knownIDs = BotStore.loadSessionIDs(bot)
                     let listed = (try? await client.listSessions(directory: directory)) ?? []
                     let resolved = await client.appendingKnownSessions(listed, knownIDs: knownIDs)
+                    if skipLatest {
+                        return (id, nil, nil, resolved.missing, true)
+                    }
                     let remainingKnown = knownIDs.filter { !resolved.missing.contains($0) }
                     guard let session = ChatLogic.latestSession(
                         in: resolved.sessions,
                         botPath: directory,
                         knownIDs: remainingKnown
                     ) else {
-                        return (id, nil, nil, resolved.missing)
+                        return (id, nil, nil, resolved.missing, false)
                     }
                     let items = (try? await client.messages(sessionID: session.id)) ?? []
-                    return (id, ChatLogic.lastPreview(from: items), session.updatedAt, resolved.missing)
+                    return (id, ChatLogic.lastPreview(from: items), session.updatedAt, resolved.missing, false)
                 }
             }
-            for await (id, preview, updated, missing) in group {
-                results[id] = (preview, updated, missing)
+            for await (id, preview, updated, missing, skipped) in group {
+                results[id] = (preview, updated, missing, skipped)
             }
         }
         var nextPreviews = botPreviews
@@ -610,6 +620,11 @@ final class AppStore: ObservableObject {
             guard let result = results[botID] else { continue }
             for sessionID in result.missing {
                 forgetSession(sessionID, botID: botID)
+            }
+            if result.skipped
+                || nextBots[index].prefersNewConversation
+                || chats[botID]?.prefersNewConversation == true {
+                continue
             }
             let sending = chats[botID]?.isSending == true
             if let preview = result.preview, !preview.isEmpty {
@@ -733,6 +748,7 @@ final class AppStore: ObservableObject {
     private func ensureSession(client: OpenCodeClient, bot: Bot, title: String) async throws -> String {
         if let existing = chats[bot.id]?.sessionID {
             rememberSession(existing, botID: bot.id)
+            persistPrefersNewConversation(false, for: bot.id)
             mutateChat(botID: bot.id) { chat in
                 chat.sessionID = existing
                 chat.prefersNewConversation = false
@@ -749,6 +765,7 @@ final class AppStore: ObservableObject {
             model: selectedModel
         )
         rememberSession(session.id, botID: bot.id)
+        persistPrefersNewConversation(false, for: bot.id)
         mutateChat(botID: bot.id) { chat in
             chat.sessionID = session.id
             chat.prefersNewConversation = false
@@ -800,6 +817,18 @@ final class AppStore: ObservableObject {
         BotStore.save(bots)
     }
 
+    private func wantsBlankConversation(_ botID: UUID) -> Bool {
+        chats[botID]?.prefersNewConversation == true
+            || bots.first(where: { $0.id == botID })?.prefersNewConversation == true
+    }
+
+    private func persistPrefersNewConversation(_ value: Bool, for botID: UUID) {
+        guard let index = bots.firstIndex(where: { $0.id == botID }) else { return }
+        guard bots[index].prefersNewConversation != value else { return }
+        bots[index].prefersNewConversation = value
+        BotStore.save(bots)
+    }
+
     func stop() async {
         guard let client, let botID = selectedBotID else { return }
         let sessionID = currentChat.sendingSessionID ?? currentChat.sessionID
@@ -843,6 +872,9 @@ final class AppStore: ObservableObject {
                 }
                 applyLoadedMessages(&chat, items: items, sessionID: sessionID, running: running)
             }
+            if chats[botID]?.sessionID == sessionID {
+                updatePreview(for: botID)
+            }
             if resumeIfActive {
                 await loadPendingForm(botID: botID, sessionID: sessionID)
             }
@@ -885,7 +917,7 @@ final class AppStore: ObservableObject {
 
     private func beginHistoryLoad(botID: UUID) {
         mutateChat(botID: botID) { chat in
-            if chat.prefersNewConversation, chat.sessionID == nil { return }
+            if wantsBlankConversation(botID), chat.sessionID == nil { return }
             if !chat.messages.isEmpty || chat.isSending { return }
             chat.isLoadingHistory = true
         }
@@ -977,6 +1009,7 @@ final class AppStore: ObservableObject {
         if type == "form.created" {
             if let form = FormParsing.form(from: data) {
                 adoptForm(form)
+                notifyQuestion(form)
             }
             return
         }
@@ -1351,7 +1384,9 @@ final class AppStore: ObservableObject {
     }
 
     private func mutateChat(botID: UUID, affectsTranscript: Bool = true, _ body: (inout BotChat) -> Void) {
-        var chat = chats[botID] ?? BotChat()
+        var chat = chats[botID] ?? BotChat(
+            prefersNewConversation: bots.first(where: { $0.id == botID })?.prefersNewConversation == true
+        )
         body(&chat)
         chats[botID] = chat
         if selectedBotID == botID {
@@ -1443,6 +1478,21 @@ final class AppStore: ObservableObject {
         for sessionID in targets {
             try? await client.deleteSession(sessionID: sessionID)
         }
+    }
+
+    private func notifyQuestion(_ form: OCForm) {
+        guard let botID = owner(for: form.sessionID) else { return }
+        let watching = selectedBotID == botID && chats[botID]?.sessionID == form.sessionID
+        guard TaskNotice.shouldAlert(appActive: NSApp.isActive, viewingSession: watching) else { return }
+        let botName = bots.first(where: { $0.id == botID })?.name ?? "XBot"
+        let body = TaskNotice.body(sessionTitle: nil, preview: form.title, outcome: .waitingForAnswer)
+        guard !body.isEmpty else { return }
+        TaskNotifier.shared.post(
+            title: TaskNotice.title(botName: botName),
+            body: body,
+            botID: botID,
+            sessionID: form.sessionID
+        )
     }
 
     private func notifyTaskFinished(

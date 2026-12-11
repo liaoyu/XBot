@@ -9,6 +9,7 @@ struct Bot: Identifiable, Equatable {
     var lastActiveAt: Date?
     var preview: String?
     var pinned: Bool = false
+    var prefersNewConversation: Bool = false
 
     var directoryURL: URL {
         BotStore.botsRoot.appendingPathComponent(id.uuidString, isDirectory: true)
@@ -33,7 +34,7 @@ struct Bot: Identifiable, Equatable {
 
 extension Bot: Codable {
     enum CodingKeys: String, CodingKey {
-        case id, name, symbol, tint, createdAt, lastActiveAt, preview, pinned
+        case id, name, symbol, tint, createdAt, lastActiveAt, preview, pinned, prefersNewConversation
     }
 
     init(from decoder: Decoder) throws {
@@ -46,6 +47,7 @@ extension Bot: Codable {
         lastActiveAt = try container.decodeIfPresent(Date.self, forKey: .lastActiveAt)
         preview = try container.decodeIfPresent(String.self, forKey: .preview)
         pinned = try container.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+        prefersNewConversation = try container.decodeIfPresent(Bool.self, forKey: .prefersNewConversation) ?? false
     }
 }
 

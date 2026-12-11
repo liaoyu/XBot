@@ -163,3 +163,176 @@ enum BotTint: String, Codable, CaseIterable, Identifiable {
         }
     }
 }
+
+extension View {
+    func themedPopoverSurface() -> some View {
+        background(Theme.bg)
+            .background(PopoverChrome())
+    }
+}
+
+private struct PopoverChrome: NSViewRepresentable {
+    func makeNSView(context: Context) -> PopoverChromeView {
+        PopoverChromeView()
+    }
+
+    func updateNSView(_ nsView: PopoverChromeView, context: Context) {
+        nsView.paint()
+    }
+}
+
+private final class PopoverChromeView: NSView {
+    private static let fillID = NSUserInterfaceItemIdentifier("xbot.popover.fill")
+    private var painting = false
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        paint()
+    }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        paint()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        paint()
+    }
+
+    override func layout() {
+        super.layout()
+        apply()
+    }
+
+    func paint() {
+        DispatchQueue.main.async { [weak self] in
+            self?.apply()
+        }
+    }
+
+    private func apply() {
+        guard let window, !painting else { return }
+        painting = true
+        defer { painting = false }
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        for effect in visualEffects(in: window) {
+            solidify(effect)
+        }
+    }
+
+    private func visualEffects(in window: NSWindow) -> [NSVisualEffectView] {
+        var result: [NSVisualEffectView] = []
+        var stack: [NSView] = []
+        if let content = window.contentView {
+            stack.append(content)
+            if let superview = content.superview {
+                stack.append(superview)
+            }
+        }
+        var seen = Set<ObjectIdentifier>()
+        while let view = stack.popLast() {
+            let id = ObjectIdentifier(view)
+            guard seen.insert(id).inserted else { continue }
+            if let effect = view as? NSVisualEffectView {
+                result.append(effect)
+            }
+            stack.append(contentsOf: view.subviews)
+        }
+        return result
+    }
+
+    private func solidify(_ effect: NSVisualEffectView) {
+        stripVibrancy(effect)
+        effect.material = .contentBackground
+        effect.blendingMode = .withinWindow
+        effect.state = .inactive
+        effect.isEmphasized = false
+        effect.wantsLayer = true
+        effect.layer?.backgroundColor = Theme.NS.bg.cgColor
+        installFill(in: effect)
+    }
+
+    private func stripVibrancy(_ view: NSView) {
+        view.layer?.backgroundFilters = nil
+        view.layer?.filters = nil
+        view.layer?.compositingFilter = nil
+        if let sublayers = view.layer?.sublayers {
+            for layer in sublayers {
+                layer.backgroundFilters = nil
+                layer.filters = nil
+                let name = (layer.name ?? "").lowercased()
+                if name.contains("backdrop") || name.contains("filter") || name.contains("blur") {
+                    layer.isHidden = true
+                    layer.opacity = 0
+                }
+            }
+        }
+        for sub in view.subviews {
+            let name = NSStringFromClass(type(of: sub))
+            if name.localizedCaseInsensitiveContains("backdrop") {
+                sub.isHidden = true
+            }
+        }
+    }
+
+    private func installFill(in effect: NSVisualEffectView) {
+        let fill = effect.subviews.first { $0.identifier == Self.fillID } ?? makeFill()
+        fill.frame = effect.bounds
+        fill.autoresizingMask = [.width, .height]
+        fill.layer?.backgroundColor = Theme.NS.bg.cgColor
+        syncMask(from: effect, onto: fill)
+        if fill.superview !== effect {
+            effect.addSubview(fill, positioned: .below, relativeTo: nil)
+        }
+    }
+
+    private func syncMask(from effect: NSVisualEffectView, onto fill: NSView) {
+        fill.wantsLayer = true
+        if let image = effect.maskImage, image.size.width > 0, image.size.height > 0 {
+            let mask = CALayer()
+            mask.contents = image
+            mask.frame = fill.bounds
+            let size = image.size
+            let insets = image.capInsets
+            mask.contentsCenter = CGRect(
+                x: insets.left / size.width,
+                y: insets.bottom / size.height,
+                width: max(0, 1 - (insets.left + insets.right) / size.width),
+                height: max(0, 1 - (insets.top + insets.bottom) / size.height)
+            )
+            mask.contentsScale = image.recommendedLayerContentsScale(window?.backingScaleFactor ?? 2)
+            fill.layer?.mask = mask
+        } else if let existing = effect.layer?.mask {
+            fill.layer?.mask = existing
+        }
+    }
+
+    private func makeFill() -> NSView {
+        let fill = PopoverFillView()
+        fill.identifier = Self.fillID
+        return fill
+    }
+}
+
+private final class PopoverFillView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var isOpaque: Bool { true }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func updateLayer() {
+        layer?.backgroundColor = Theme.NS.bg.cgColor
+    }
+}

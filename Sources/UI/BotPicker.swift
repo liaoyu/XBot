@@ -150,7 +150,7 @@ struct BotPicker: View {
         }
         .padding(8)
         .frame(width: 168)
-        .background(Theme.bg)
+        .themedPopoverSurface()
     }
 
     private func circleButton(
