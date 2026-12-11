@@ -101,6 +101,16 @@ enum MarkdownTests {
         try expectEqual(joined, "let n = 1")
     }
 
+    static func numericTableValueKeepsCountsAndRejectsLongIDs() throws {
+        try expect(Markdown.isNumericTableValue("13"))
+        try expect(Markdown.isNumericTableValue("1,280"))
+        try expect(Markdown.isNumericTableValue("3.14"))
+        try expect(Markdown.isNumericTableValue("2026"))
+        try expect(!Markdown.isNumericTableValue("20260831145902446099"))
+        try expect(!Markdown.isNumericTableValue("有"))
+        try expect(!Markdown.isNumericTableValue("2026-12-01"))
+    }
+
     static func joinsListItemsSeparatedByBlankLines() throws {
         let source = """
         ### 硬件

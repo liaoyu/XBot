@@ -153,6 +153,17 @@ public enum Markdown {
             .replacingOccurrences(of: "[*`_]", with: "", options: .regularExpression)
     }
 
+    /// Counts and prices stay numeric; long digit IDs do not.
+    public static func isNumericTableValue(_ text: String) -> Bool {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return false }
+        guard value.range(of: #"^[0-9][0-9,.\s]*$"#, options: .regularExpression) != nil else { return false }
+        let digits = value.filter(\.isNumber)
+        let hasSeparator = value.contains { $0 == "." || $0 == "," }
+        if !hasSeparator, digits.count >= 12 { return false }
+        return true
+    }
+
     private static func tag(_ kind: MarkdownBlock.Kind) -> String {
         switch kind {
         case .paragraph: return "p"

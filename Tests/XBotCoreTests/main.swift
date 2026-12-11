@@ -31,6 +31,8 @@ let tests: [(String, () throws -> Void)] = [
     ("ChatLogic.collapseHidesQuestionTools", ChatLogicTests.collapseHidesQuestionTools),
     ("ChatLogic.visibleMessagesHidesQuestionDraftWhileWaiting", ChatLogicTests.visibleMessagesHidesQuestionDraftWhileWaiting),
     ("ChatLogic.sidebarPreviewPrefersPendingForm", ChatLogicTests.sidebarPreviewPrefersPendingForm),
+    ("ChatLogic.contentRevisionIgnoresComposer", ChatLogicTests.contentRevisionIgnoresComposer),
+    ("ChatLogic.contentRevisionTracksDraftAndToolOutputLength", ChatLogicTests.contentRevisionTracksDraftAndToolOutputLength),
     ("Linkify.detectsBareHTTPSLinks", LinkifyTests.detectsBareHTTPSLinks),
     ("Linkify.detectsLinkInsideSurroundingText", LinkifyTests.detectsLinkInsideSurroundingText),
     ("Linkify.applyAddsLinkAttribute", LinkifyTests.applyAddsLinkAttribute),
@@ -71,6 +73,7 @@ let tests: [(String, () throws -> Void)] = [
     ("Markdown.parsesLongThematicBreaks", MarkdownTests.parsesLongThematicBreaks),
     ("Markdown.dropsTrailingEmptyTableColumns", MarkdownTests.dropsTrailingEmptyTableColumns),
     ("Markdown.highlightMarksKeywordsStringsAndComments", MarkdownTests.highlightMarksKeywordsStringsAndComments),
+    ("Markdown.numericTableValueKeepsCountsAndRejectsLongIDs", MarkdownTests.numericTableValueKeepsCountsAndRejectsLongIDs),
 ]
 
 var failed = 0

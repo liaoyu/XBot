@@ -166,7 +166,7 @@ struct AttachmentPreview: View {
             .fill(file.isImage ? Color.clear : Theme.faint)
             .frame(width: size, height: size)
             .overlay {
-                if file.isImage, let image = AttachmentImage.load(file) {
+                if file.isImage, let image = AttachmentImage.thumbnail(file, size: size) {
                     Image(nsImage: image)
                         .resizable()
                         .aspectRatio(contentMode: .fill)

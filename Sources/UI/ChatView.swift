@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import SwiftUI
 import XBotCore
 
@@ -8,36 +9,103 @@ struct ChatView: View {
     @State private var jumpToBottomToken = 0
 
     var body: some View {
+        let messages = store.visibleMessages
+        ChatPane(
+            revision: store.contentRevision,
+            conversationKey: "\(store.selectedBotID?.uuidString ?? "")-\(store.selectedSessionID ?? "")",
+            bottomKey: "\(store.selectedBotID?.uuidString ?? "")-\(store.selectedSessionID ?? "")-\(messages.count)-\(messages.last?.id ?? "")",
+            followDraft: store.isSending,
+            draftStamp: store.draftText.count + store.draftTools.count,
+            jumpToken: jumpToBottomToken,
+            scrollLocked: store.hasPendingForm,
+            error: store.errorMessage,
+            messages: messages,
+            showWorking: store.showWorking,
+            isLoadingHistory: store.isLoadingHistory,
+            showJumpToBottom: showJumpToBottom,
+            onJumpVisibilityChange: { visible in
+                withAnimation(.easeOut(duration: 0.18)) {
+                    showJumpToBottom = visible
+                }
+            },
+            onJump: {
+                jumpToBottomToken += 1
+            }
+        )
+        .equatable()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .id(store.selectedBotID)
+        .onChange(of: store.selectedBotID) { _, _ in
+            showJumpToBottom = false
+        }
+        .onChange(of: store.selectedSessionID) { _, _ in
+            showJumpToBottom = false
+        }
+    }
+}
+
+private struct ChatPane: View, Equatable {
+    var revision: UInt64
+    var conversationKey: String
+    var bottomKey: String
+    var followDraft: Bool
+    var draftStamp: Int
+    var jumpToken: Int
+    var scrollLocked: Bool
+    var error: String?
+    var messages: [ChatItem]
+    var showWorking: Bool
+    var isLoadingHistory: Bool
+    var showJumpToBottom: Bool
+    var onJumpVisibilityChange: (Bool) -> Void
+    var onJump: () -> Void
+
+    static func == (lhs: ChatPane, rhs: ChatPane) -> Bool {
+        lhs.revision == rhs.revision
+            && lhs.conversationKey == rhs.conversationKey
+            && lhs.bottomKey == rhs.bottomKey
+            && lhs.followDraft == rhs.followDraft
+            && lhs.draftStamp == rhs.draftStamp
+            && lhs.jumpToken == rhs.jumpToken
+            && lhs.scrollLocked == rhs.scrollLocked
+            && lhs.error == rhs.error
+            && lhs.showWorking == rhs.showWorking
+            && lhs.isLoadingHistory == rhs.isLoadingHistory
+            && lhs.showJumpToBottom == rhs.showJumpToBottom
+    }
+
+    var body: some View {
         VStack(spacing: 0) {
-            if let error = store.errorMessage, !error.isEmpty {
+            if let error, !error.isEmpty {
                 Text(error)
                     .font(.system(.caption))
                     .foregroundStyle(Theme.textMuted)
                     .padding(.horizontal, 28)
                     .padding(.top, 4)
             }
-            if store.visibleMessages.isEmpty {
-                StatusPane(
-                    title: "",
-                    subtitle: "有什么可以帮你的吗？"
-                )
+            if messages.isEmpty {
+                if isLoadingHistory {
+                    StatusPane(title: "", subtitle: "正在加载对话", showsProgress: true)
+                } else {
+                    StatusPane(
+                        title: "",
+                        subtitle: "有什么可以帮你的吗？"
+                    )
+                }
             } else {
                 ChatScroll(
-                    conversationKey: "\(store.selectedBotID?.uuidString ?? "")-\(store.selectedSessionID ?? "")",
-                    bottomKey: "\(store.selectedBotID?.uuidString ?? "")-\(store.selectedSessionID ?? "")-\(store.visibleMessages.count)-\(store.visibleMessages.last?.id ?? "")",
-                    followDraft: store.isSending,
-                    draftStamp: store.draftText.count + store.draftTools.count,
-                    jumpToken: jumpToBottomToken,
-                    scrollLocked: store.hasPendingForm,
-                    onJumpVisibilityChange: { visible in
-                        withAnimation(.easeOut(duration: 0.18)) {
-                            showJumpToBottom = visible
-                        }
-                    }
+                    conversationKey: conversationKey,
+                    bottomKey: bottomKey,
+                    followDraft: followDraft,
+                    draftStamp: draftStamp,
+                    jumpToken: jumpToken,
+                    scrollLocked: scrollLocked,
+                    contentRevision: revision,
+                    onJumpVisibilityChange: onJumpVisibilityChange
                 ) {
                     VStack(alignment: .leading, spacing: 18) {
-                        ForEach(store.visibleMessages) { item in
-                            MessageRow(item: item, showWorking: store.showWorking && item.id == "draft")
+                        ForEach(messages) { item in
+                            MessageRow(item: item, showWorking: showWorking && item.id == "draft")
                                 .equatable()
                         }
                     }
@@ -47,21 +115,14 @@ struct ChatView: View {
                     .frame(maxWidth: .infinity)
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    if showJumpToBottom && !store.hasPendingForm {
-                        JumpToBottomButton {
-                            jumpToBottomToken += 1
-                        }
-                        .padding(.trailing, 24)
-                        .padding(.bottom, 14)
-                        .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                    if showJumpToBottom && !scrollLocked {
+                        JumpToBottomButton(action: onJump)
+                            .padding(.trailing, 24)
+                            .padding(.bottom, 14)
+                            .transition(.opacity.combined(with: .scale(scale: 0.85)))
                     }
                 }
             }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .id(store.selectedBotID)
-        .onChange(of: store.selectedBotID) { _, _ in
-            showJumpToBottom = false
         }
     }
 }
@@ -124,6 +185,7 @@ private struct MessageRow: View, Equatable {
                 if !text.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         MarkdownView(text: text, incomplete: incomplete)
+                            .equatable()
                         CopyButton(text: text)
                     }
                 }
@@ -132,6 +194,45 @@ private struct MessageRow: View, Equatable {
         case .compacted:
             CompactedDivider()
         }
+    }
+
+    static func == (lhs: MessageRow, rhs: MessageRow) -> Bool {
+        lhs.showWorking == rhs.showWorking
+            && lhs.item.id == rhs.item.id
+            && lhs.item.attachments == rhs.item.attachments
+            && kindsMatch(lhs.item.kind, rhs.item.kind)
+    }
+
+    private static func kindsMatch(_ lhs: ChatItem.Kind, _ rhs: ChatItem.Kind) -> Bool {
+        switch (lhs, rhs) {
+        case (.user(let a), .user(let b)):
+            return a == b
+        case (.compacted, .compacted):
+            return true
+        case (.assistant(let aText, let aTools, let aThinking, let aIncomplete),
+              .assistant(let bText, let bTools, let bThinking, let bIncomplete)):
+            return aText == bText
+                && aThinking == bThinking
+                && aIncomplete == bIncomplete
+                && toolsMatch(aTools, bTools)
+        default:
+            return false
+        }
+    }
+
+    private static func toolsMatch(_ lhs: [ToolItem], _ rhs: [ToolItem]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for (a, b) in zip(lhs, rhs) {
+            if a.id != b.id
+                || a.name != b.name
+                || a.status != b.status
+                || a.detail != b.detail
+                || a.input.utf8.count != b.input.utf8.count
+                || a.output.utf8.count != b.output.utf8.count {
+                return false
+            }
+        }
+        return true
     }
 }
 
@@ -637,6 +738,7 @@ private struct ChatScroll<Content: View>: NSViewRepresentable {
     var draftStamp: Int
     var jumpToken: Int
     var scrollLocked: Bool
+    var contentRevision: UInt64
     var onJumpVisibilityChange: (Bool) -> Void
     @ViewBuilder var content: Content
     @EnvironmentObject private var store: AppStore
@@ -701,24 +803,29 @@ private struct ChatScroll<Content: View>: NSViewRepresentable {
         if scrollLocked {
             scroll.stopSmoothScroll()
         }
-        document.controller.rootView = wrapped(content, heightSink: document.heightSink)
         let switched = context.coordinator.lastConversationKey != conversationKey
         let jump = context.coordinator.lastBottomKey != bottomKey
         let follow = followDraft && context.coordinator.lastDraftStamp != draftStamp && context.coordinator.nearBottom
         let replyFinished = context.coordinator.lastFollowDraft && !followDraft
+        let contentChanged = switched || context.coordinator.lastContentRevision != contentRevision
         context.coordinator.lastConversationKey = conversationKey
         context.coordinator.lastBottomKey = bottomKey
         context.coordinator.lastDraftStamp = draftStamp
         context.coordinator.lastFollowDraft = followDraft
+        context.coordinator.lastContentRevision = contentRevision
         if switched || jump || follow {
             context.coordinator.pinToBottom = true
+        }
+        scroll.pinToBottom = context.coordinator.pinToBottom
+        if contentChanged {
+            document.controller.rootView = wrapped(content, heightSink: document.heightSink)
+            scroll.syncDocument(force: true)
         }
         if switched || replyFinished {
             DispatchQueue.main.async { [weak scroll] in
                 scroll?.flashScrollers()
             }
         }
-        scroll.syncDocument(force: true)
         if context.coordinator.lastJumpToken != jumpToken {
             context.coordinator.lastJumpToken = jumpToken
             if !switched && !jump {
@@ -726,7 +833,7 @@ private struct ChatScroll<Content: View>: NSViewRepresentable {
                 return
             }
         }
-        if context.coordinator.pinToBottom {
+        if context.coordinator.pinToBottom, contentChanged || switched {
             context.coordinator.stickToBottom(scroll)
         }
         context.coordinator.updateJumpVisibility(scroll)
@@ -759,6 +866,7 @@ private struct ChatScroll<Content: View>: NSViewRepresentable {
         var pinToBottom = true
         var applyingScroll = false
         var lastJumpToken = 0
+        var lastContentRevision: UInt64 = 0
         var onJumpVisibilityChange: ((Bool) -> Void)?
         private var jumpVisible: Bool?
         private var animatingToBottom = false
@@ -773,9 +881,10 @@ private struct ChatScroll<Content: View>: NSViewRepresentable {
                 guard let self, let scroll else { return }
                 self.updateJumpVisibility(scroll)
             }
-            scroll.onUserScroll = { [weak self] in
+            scroll.onUserScroll = { [weak self, weak scroll] in
                 guard let self else { return }
                 self.pinToBottom = false
+                scroll?.pinToBottom = false
                 if self.animatingToBottom {
                     self.animatingToBottom = false
                     self.animationGeneration += 1
@@ -803,6 +912,7 @@ private struct ChatScroll<Content: View>: NSViewRepresentable {
                     self.nearBottom = document - clip.maxY < 120
                     if !self.nearBottom {
                         self.pinToBottom = false
+                        scroll.pinToBottom = false
                     }
                 }
             )
@@ -877,6 +987,7 @@ private struct ChatScroll<Content: View>: NSViewRepresentable {
                 guard let self, let scroll, self.animationGeneration == token else { return }
                 self.animatingToBottom = false
                 self.pinToBottom = pin
+                scroll.pinToBottom = pin
                 self.nearBottom = pin
                 if pin {
                     self.stickToBottom(scroll)
@@ -886,6 +997,8 @@ private struct ChatScroll<Content: View>: NSViewRepresentable {
         }
 
         func stickToBottom(_ scroll: ChatNSScrollView) {
+            pinToBottom = true
+            scroll.pinToBottom = true
             applyingScroll = true
             scroll.scrollToBottom()
             applyingScroll = false
@@ -918,6 +1031,7 @@ private final class ChatNSScrollView: NSScrollView {
     var onAnimateEnd: (() -> Void)?
     var onTile: (() -> Void)?
     var scrollLocked = false
+    var pinToBottom = true
     private var lastWidth: CGFloat = 0
     private var keyMonitor: Any?
 
@@ -1133,7 +1247,8 @@ private final class ChatNSScrollView: NSScrollView {
         CATransaction.setDisableActions(true)
         document.frame = frame
         let maxY = max(frame.height - contentView.bounds.height, 0)
-        contentView.setBoundsOrigin(NSPoint(x: origin.x, y: min(max(origin.y, 0), maxY)))
+        let y = pinToBottom ? maxY : min(max(origin.y, 0), maxY)
+        contentView.setBoundsOrigin(NSPoint(x: origin.x, y: y))
         CATransaction.commit()
         reflectScrolledClipView(contentView)
     }
@@ -1255,12 +1370,22 @@ private struct AttachmentStrip: View {
 
 enum AttachmentImage {
     private static let cache = NSCache<NSString, NSImage>()
+    private static let thumbCache = NSCache<NSString, NSImage>()
 
     static func load(_ file: ChatAttachment) -> NSImage? {
         let key = file.uri as NSString
         if let cached = cache.object(forKey: key) { return cached }
         guard let image = decode(file) else { return nil }
         cache.setObject(image, forKey: key)
+        return image
+    }
+
+    static func thumbnail(_ file: ChatAttachment, size: CGFloat) -> NSImage? {
+        let pixels = max(Int(ceil(size * (NSScreen.main?.backingScaleFactor ?? 2))), 1)
+        let key = "\(file.uri)#t\(pixels)" as NSString
+        if let cached = thumbCache.object(forKey: key) { return cached }
+        guard let image = makeThumbnail(file, pixels: pixels) ?? load(file) else { return nil }
+        thumbCache.setObject(image, forKey: key)
         return image
     }
 
@@ -1282,6 +1407,30 @@ enum AttachmentImage {
             return NSImage(contentsOf: url)
         }
         return nil
+    }
+
+    private static func makeThumbnail(_ file: ChatAttachment, pixels: Int) -> NSImage? {
+        let source: CGImageSource?
+        if file.uri.hasPrefix("data:"),
+           let comma = file.uri.firstIndex(of: ","),
+           let data = Data(base64Encoded: String(file.uri[file.uri.index(after: comma)...])) {
+            source = CGImageSourceCreateWithData(data as CFData, nil)
+        } else if let url = URL(string: file.uri), url.isFileURL {
+            source = CGImageSourceCreateWithURL(url as CFURL, nil)
+        } else {
+            source = nil
+        }
+        guard let source else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: pixels,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
+        }
+        return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
     }
 }
 

@@ -453,4 +453,29 @@ enum ChatLogicTests {
         try expectEqual(ChatLogic.sidebarPreview(from: BotChat(), stored: "你好"), "你好")
         try expectEqual(ChatLogic.sidebarPreview(from: BotChat(), stored: "  "), "还没有消息")
     }
+
+    static func contentRevisionIgnoresComposer() throws {
+        var chat = BotChat(messages: [ChatItem(id: "u1", kind: .user("hi"))], composer: "a")
+        let first = ChatLogic.contentRevision(from: chat)
+        chat.composer = "abc"
+        try expectEqual(ChatLogic.contentRevision(from: chat), first)
+        chat.draftAttachments = [ChatAttachment(name: "a.png", mime: "image/png", uri: "data:image/png;base64,aa")]
+        try expectEqual(ChatLogic.contentRevision(from: chat), first)
+    }
+
+    static func contentRevisionTracksDraftAndToolOutputLength() throws {
+        var chat = BotChat(
+            messages: [ChatItem(id: "u1", kind: .user("go"))],
+            draftText: "hi",
+            draftTools: [ToolItem(id: "t1", name: "read", status: "running", output: "ab")],
+            isSending: true
+        )
+        let first = ChatLogic.contentRevision(from: chat)
+        chat.draftText = "hello"
+        try expect(ChatLogic.contentRevision(from: chat) != first)
+        chat.draftText = "hi"
+        try expectEqual(ChatLogic.contentRevision(from: chat), first)
+        chat.draftTools[0].output = "abcd"
+        try expect(ChatLogic.contentRevision(from: chat) != first)
+    }
 }

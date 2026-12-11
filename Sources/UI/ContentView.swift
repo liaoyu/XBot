@@ -284,10 +284,15 @@ struct StatusPane: View {
     var title: String
     var subtitle: String
     var retryTitle: String? = nil
+    var showsProgress: Bool = false
     var onRetry: (() -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 12) {
+            if showsProgress {
+                ProgressView()
+                    .controlSize(.small)
+            }
             if !title.isEmpty {
                 Text(title)
                     .font(.system(.title2, design: .serif))

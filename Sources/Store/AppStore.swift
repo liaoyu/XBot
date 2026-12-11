@@ -7,7 +7,9 @@ import XBotCore
 @MainActor
 final class AppStore: ObservableObject {
     @Published var bots: [Bot] = []
-    @Published var selectedBotID: UUID?
+    @Published var selectedBotID: UUID? {
+        didSet { invalidateChatSnapshot() }
+    }
     @Published var chats: [UUID: BotChat] = [:]
     @Published var connection: ConnectionState = .idle
     @Published var errorMessage: String?
@@ -46,14 +48,21 @@ final class AppStore: ObservableObject {
     private var reconnectAttempt = 0
     private var titleHealAttempted: Set<String> = []
     private var noticeTask: Task<Void, Never>?
+    private var chatSnapshot: ChatSnapshot?
+
+    private struct ChatSnapshot {
+        var botID: UUID
+        var chat: BotChat
+        var visible: [ChatItem]
+        var revision: UInt64
+    }
 
     var selectedBot: Bot? {
         bots.first { $0.id == selectedBotID }
     }
 
     var currentChat: BotChat {
-        guard let id = selectedBotID else { return BotChat() }
-        return chats[id] ?? BotChat()
+        snapshot().chat
     }
 
     var sessions: [OCSession] { currentChat.sessions }
@@ -63,8 +72,10 @@ final class AppStore: ObservableObject {
     var draftAttachments: [ChatAttachment] { currentChat.draftAttachments }
     var isSending: Bool { currentChat.isSending }
     var showWorking: Bool { currentChat.showWorking }
+    var isLoadingHistory: Bool { currentChat.isLoadingHistory }
     var pendingForm: OCForm? { currentChat.pendingForm }
     var hasPendingForm: Bool { pendingForm != nil }
+    var contentRevision: UInt64 { snapshot().revision }
 
     var composerBinding: Binding<String> {
         Binding(
@@ -95,7 +106,30 @@ final class AppStore: ObservableObject {
     }
 
     var visibleMessages: [ChatItem] {
-        ChatLogic.visibleMessages(from: currentChat)
+        snapshot().visible
+    }
+
+    private func snapshot() -> ChatSnapshot {
+        guard let id = selectedBotID else {
+            return ChatSnapshot(botID: UUID(), chat: BotChat(), visible: [], revision: 0)
+        }
+        if let chatSnapshot, chatSnapshot.botID == id {
+            return chatSnapshot
+        }
+        let chat = chats[id] ?? BotChat()
+        let visible = ChatLogic.visibleMessages(from: chat)
+        let next = ChatSnapshot(
+            botID: id,
+            chat: chat,
+            visible: visible,
+            revision: ChatLogic.contentRevision(from: chat)
+        )
+        chatSnapshot = next
+        return next
+    }
+
+    private func invalidateChatSnapshot() {
+        chatSnapshot = nil
     }
 
     init() {
@@ -110,6 +144,9 @@ final class AppStore: ObservableObject {
         selectedModel = Self.loadModel()
         bots = Self.ranked(BotStore.load())
         selectedBotID = bots.first?.id
+        if let id = selectedBotID {
+            chats[id] = BotChat(isLoadingHistory: true)
+        }
         botPreviews = Dictionary(uniqueKeysWithValues: bots.compactMap { bot in
             guard let preview = bot.preview, !preview.isEmpty else { return nil }
             return (bot.id, preview)
@@ -147,12 +184,15 @@ final class AppStore: ObservableObject {
             client = next
             let info = try await next.info()
             guard token == connectGeneration else { return }
-            connection = .ready(version: info.version ?? "ok")
             reconnectAttempt = 0
             events.start(endpoint: endpoint)
             await refreshModels()
             guard token == connectGeneration else { return }
             await refreshPreviews(applyDefaultSelection: !userPickedBot)
+            if let id = selectedBotID {
+                beginHistoryLoad(botID: id)
+            }
+            connection = .ready(version: info.version ?? "ok")
             if let id = selectedBotID {
                 await refreshSessions(for: id, token: bumpLoad(id))
             }
@@ -171,6 +211,7 @@ final class AppStore: ObservableObject {
         guard bot.id != selectedBotID else { return }
         selectedBotID = bot.id
         errorMessage = nil
+        beginHistoryLoad(botID: bot.id)
         let token = bumpLoad(bot.id)
         Task { await refreshSessions(for: bot.id, token: token) }
     }
@@ -194,6 +235,9 @@ final class AppStore: ObservableObject {
                 chat.draftText = ""
                 chat.draftTools = []
                 chat.showWorking = false
+            }
+            if chat.messages.isEmpty, chat.sendingSessionID != sessionID {
+                chat.isLoadingHistory = true
             }
         }
         updatePreview(for: botID)
@@ -223,6 +267,9 @@ final class AppStore: ObservableObject {
             userPickedBot = true
             selectedBotID = bot.id
             chats[bot.id] = BotChat()
+            if selectedBotID == bot.id {
+                invalidateChatSnapshot()
+            }
             let token = bumpLoad(bot.id)
             Task { await refreshSessions(for: bot.id, token: token) }
         }
@@ -259,6 +306,9 @@ final class AppStore: ObservableObject {
         bots = Self.ranked(bots)
         BotStore.save(bots)
         chats[bot.id] = nil
+        if selectedBotID == bot.id {
+            invalidateChatSnapshot()
+        }
         loadGenerations[bot.id] = nil
         sessionOwners = sessionOwners.filter { $0.value != bot.id }
         if selectedBotID == bot.id {
@@ -274,7 +324,10 @@ final class AppStore: ObservableObject {
     }
 
     private func refreshSessions(for botID: UUID, token: UInt64) async {
-        guard let client, connection.isReady else { return }
+        guard let client, connection.isReady else {
+            finishHistoryLoad(botID: botID, token: token)
+            return
+        }
         guard let bot = bots.first(where: { $0.id == botID }) else {
             if token == loadGenerations[botID] {
                 mutateChat(botID: botID) { $0 = BotChat() }
@@ -317,9 +370,11 @@ final class AppStore: ObservableObject {
             mutateChat(botID: botID) { chat in
                 chat.sessions = mine
                 if chat.prefersNewConversation, chat.sessionID == nil {
+                    chat.isLoadingHistory = false
                     return
                 }
                 if let current = chat.sessionID, mine.contains(where: { $0.id == current }) == false {
+                    chat.isLoadingHistory = false
                     return
                 }
                 chat.sessionID = selected?.id
@@ -328,6 +383,8 @@ final class AppStore: ObservableObject {
                 }
                 if !sendingThis {
                     applyLoadedMessages(&chat, items: loaded, sessionID: selected?.id, running: running)
+                } else {
+                    chat.isLoadingHistory = false
                 }
             }
             if let selected {
@@ -339,6 +396,7 @@ final class AppStore: ObservableObject {
                 touch(botID, at: updated)
             }
         } catch {
+            finishHistoryLoad(botID: botID, token: token)
             if token == loadGenerations[botID], selectedBotID == botID {
                 errorMessage = error.localizedDescription
             }
@@ -362,6 +420,8 @@ final class AppStore: ObservableObject {
                 chat.draftText = ""
                 chat.draftTools = []
                 chat.showWorking = false
+                chat.messages = []
+                chat.isLoadingHistory = true
             }
         }
         if !keepDraft {
@@ -395,6 +455,7 @@ final class AppStore: ObservableObject {
             chat.sendingSessionID = nil
             chat.pendingForm = nil
             chat.prefersNewConversation = true
+            chat.isLoadingHistory = false
         }
         setPreview("", for: bot.id)
         touch(bot.id, at: Date())
@@ -664,7 +725,7 @@ final class AppStore: ObservableObject {
 
     func removeAttachment(_ id: String) {
         guard let botID = selectedBotID else { return }
-        mutateChat(botID: botID) { chat in
+        mutateChat(botID: botID, affectsTranscript: false) { chat in
             chat.draftAttachments.removeAll { $0.id == id }
         }
     }
@@ -761,7 +822,13 @@ final class AppStore: ObservableObject {
     }
 
     private func loadMessages(for botID: UUID, sessionID: String, resumeIfActive: Bool = true) async {
-        guard let client else { return }
+        guard let client else {
+            mutateChat(botID: botID) { chat in
+                guard chat.sessionID == sessionID else { return }
+                chat.isLoadingHistory = false
+            }
+            return
+        }
         do {
             let items = try await client.messages(sessionID: sessionID)
             var running = false
@@ -770,7 +837,10 @@ final class AppStore: ObservableObject {
             }
             mutateChat(botID: botID) { chat in
                 guard chat.sessionID == sessionID else { return }
-                if chat.isSending, chat.sendingSessionID == sessionID { return }
+                if chat.isSending, chat.sendingSessionID == sessionID {
+                    chat.isLoadingHistory = false
+                    return
+                }
                 applyLoadedMessages(&chat, items: items, sessionID: sessionID, running: running)
             }
             if resumeIfActive {
@@ -778,6 +848,10 @@ final class AppStore: ObservableObject {
             }
             healPlaceholderTitle(botID: botID, sessionID: sessionID, items: items)
         } catch {
+            mutateChat(botID: botID) { chat in
+                guard chat.sessionID == sessionID else { return }
+                chat.isLoadingHistory = false
+            }
             if selectedBotID == botID {
                 errorMessage = error.localizedDescription
             }
@@ -805,6 +879,22 @@ final class AppStore: ObservableObject {
             chat.isSending = false
             chat.showWorking = false
             chat.sendingSessionID = nil
+        }
+        chat.isLoadingHistory = false
+    }
+
+    private func beginHistoryLoad(botID: UUID) {
+        mutateChat(botID: botID) { chat in
+            if chat.prefersNewConversation, chat.sessionID == nil { return }
+            if !chat.messages.isEmpty || chat.isSending { return }
+            chat.isLoadingHistory = true
+        }
+    }
+
+    private func finishHistoryLoad(botID: UUID, token: UInt64) {
+        guard token == loadGenerations[botID] else { return }
+        mutateChat(botID: botID) { chat in
+            chat.isLoadingHistory = false
         }
     }
 
@@ -1171,14 +1261,14 @@ final class AppStore: ObservableObject {
 
     private func setComposer(_ text: String) {
         guard let botID = selectedBotID else { return }
-        mutateChat(botID: botID) { chat in
+        mutateChat(botID: botID, affectsTranscript: false) { chat in
             chat.composer = text
         }
     }
 
     private func clearComposerDraft() {
         guard let botID = selectedBotID else { return }
-        mutateChat(botID: botID) { chat in
+        mutateChat(botID: botID, affectsTranscript: false) { chat in
             chat.composer = ""
             chat.draftAttachments = []
         }
@@ -1186,7 +1276,7 @@ final class AppStore: ObservableObject {
 
     private func appendDraftAttachments(_ files: [ChatAttachment]) {
         guard let botID = selectedBotID, !files.isEmpty else { return }
-        mutateChat(botID: botID) { chat in
+        mutateChat(botID: botID, affectsTranscript: false) { chat in
             var seen = Set(chat.draftAttachments.map(\.uri))
             for file in files {
                 guard !seen.contains(file.uri) else { continue }
@@ -1260,10 +1350,18 @@ final class AppStore: ObservableObject {
         )
     }
 
-    private func mutateChat(botID: UUID, _ body: (inout BotChat) -> Void) {
+    private func mutateChat(botID: UUID, affectsTranscript: Bool = true, _ body: (inout BotChat) -> Void) {
         var chat = chats[botID] ?? BotChat()
         body(&chat)
         chats[botID] = chat
+        if selectedBotID == botID {
+            if affectsTranscript {
+                invalidateChatSnapshot()
+            } else if var snap = chatSnapshot, snap.botID == botID {
+                snap.chat = chat
+                chatSnapshot = snap
+            }
+        }
         if let sid = chat.sessionID {
             sessionOwners[sid] = botID
         }

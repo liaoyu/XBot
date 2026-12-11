@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import XBotCore
 
-struct MarkdownView: View {
+struct MarkdownView: View, Equatable {
     var text: String
     var incomplete: Bool = false
 
@@ -303,6 +303,8 @@ enum MarkdownAttributed {
             style.textBlocks = [block]
             style.paragraphSpacing = 0
             style.paragraphSpacingBefore = 0
+            style.lineBreakMode = .byClipping
+            style.hyphenationFactor = 0
             if numeric.contains(column) {
                 style.alignment = .right
             }
@@ -390,7 +392,7 @@ enum MarkdownAttributed {
             return text.isEmpty ? nil : text
         }
         guard !values.isEmpty else { return false }
-        return values.allSatisfy { $0.range(of: #"^[0-9][0-9,.\s]*$"#, options: .regularExpression) != nil }
+        return values.allSatisfy(Markdown.isNumericTableValue)
     }
 
     static func prose(_ blocks: [MarkdownBlock]) -> NSAttributedString {

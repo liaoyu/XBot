@@ -8,6 +8,7 @@ public struct BotChat: Equatable {
     public var draftTools: [ToolItem] = []
     public var isSending = false
     public var showWorking = false
+    public var isLoadingHistory = false
     public var composer = ""
     public var draftAttachments: [ChatAttachment] = []
     public var sendingSessionID: String?
@@ -22,6 +23,7 @@ public struct BotChat: Equatable {
         draftTools: [ToolItem] = [],
         isSending: Bool = false,
         showWorking: Bool = false,
+        isLoadingHistory: Bool = false,
         composer: String = "",
         draftAttachments: [ChatAttachment] = [],
         sendingSessionID: String? = nil,
@@ -35,6 +37,7 @@ public struct BotChat: Equatable {
         self.draftTools = draftTools
         self.isSending = isSending
         self.showWorking = showWorking
+        self.isLoadingHistory = isLoadingHistory
         self.composer = composer
         self.draftAttachments = draftAttachments
         self.sendingSessionID = sendingSessionID
@@ -431,6 +434,52 @@ public enum ChatLogic {
         if chat.isSending { return "思考中" }
         let text = stored?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return text.isEmpty ? "还没有消息" : text
+    }
+
+    /// Cheap transcript identity for UI skip paths. Avoids hashing tool I/O bodies.
+    public static func contentRevision(from chat: BotChat) -> UInt64 {
+        var hasher = Hasher()
+        hasher.combine(chat.sessionID)
+        hasher.combine(chat.isSending)
+        hasher.combine(chat.showWorking)
+        hasher.combine(chat.isLoadingHistory)
+        hasher.combine(chat.pendingForm?.id)
+        hasher.combine(chat.draftText)
+        hasher.combine(chat.draftTools.count)
+        for tool in chat.draftTools {
+            combine(tool, into: &hasher)
+        }
+        hasher.combine(chat.messages.count)
+        for item in chat.messages {
+            hasher.combine(item.id)
+            hasher.combine(item.attachments.count)
+            switch item.kind {
+            case .user(let text):
+                hasher.combine(0)
+                hasher.combine(text)
+            case .assistant(let text, let tools, let thinking, let incomplete):
+                hasher.combine(1)
+                hasher.combine(text)
+                hasher.combine(thinking.utf8.count)
+                hasher.combine(incomplete)
+                hasher.combine(tools.count)
+                for tool in tools {
+                    combine(tool, into: &hasher)
+                }
+            case .compacted:
+                hasher.combine(2)
+            }
+        }
+        return UInt64(bitPattern: Int64(hasher.finalize()))
+    }
+
+    private static func combine(_ tool: ToolItem, into hasher: inout Hasher) {
+        hasher.combine(tool.id)
+        hasher.combine(tool.name)
+        hasher.combine(tool.status)
+        hasher.combine(tool.detail)
+        hasher.combine(tool.input.utf8.count)
+        hasher.combine(tool.output.utf8.count)
     }
 
     public static func eventSessionTitle(from data: [String: Any]) -> String? {
