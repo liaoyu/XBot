@@ -7,7 +7,9 @@ struct MarkdownView: View, Equatable {
     var incomplete: Bool = false
 
     var body: some View {
-        let groups = RenderCache.groups(for: text) { grouped(Markdown.parse(text)) }
+        let groups = RenderCache.groups(for: text, incomplete: incomplete) {
+            grouped(Markdown.parse(text), incomplete: incomplete)
+        }
         VStack(alignment: .leading, spacing: 12) {
             ForEach(groups) { group in
                 groupView(group)
@@ -28,12 +30,12 @@ struct MarkdownView: View, Equatable {
             )
         case .code(let language, let text):
             codeBlock(language: language, text: text)
-        case .table(let headers, let rows):
-            MarkdownTableView(headers: headers, rows: rows)
+        case .table(let headers, let rows, let alignments):
+            MarkdownTableView(headers: headers, rows: rows, alignments: alignments)
         }
     }
 
-    private func grouped(_ blocks: [MarkdownBlock]) -> [RenderGroup] {
+    private func grouped(_ blocks: [MarkdownBlock], incomplete: Bool) -> [RenderGroup] {
         var groups: [RenderGroup] = []
         var prose: [MarkdownBlock] = []
 
@@ -51,12 +53,18 @@ struct MarkdownView: View, Equatable {
             case .code(let language, let text):
                 flushProse()
                 groups.append(RenderGroup(id: block.id, kind: .code(language, text)))
-            case .table(let headers, let rows):
+            case .table(let headers, let rows, let alignments):
                 flushProse()
-                groups.append(RenderGroup(id: block.id, kind: .table(headers, rows)))
+                groups.append(RenderGroup(id: block.id, kind: .table(headers, rows, alignments)))
             default:
                 prose.append(block)
             }
+        }
+        // Keep finished prose stable while the last paragraph is still streaming.
+        if incomplete, prose.count > 1 {
+            let last = prose.removeLast()
+            flushProse()
+            prose = [last]
         }
         flushProse()
         return groups
@@ -149,7 +157,7 @@ private struct RenderGroup: Identifiable {
     enum Kind {
         case prose(String, [MarkdownBlock])
         case code(String, String)
-        case table([String], [[String]])
+        case table([String], [[String]], [MarkdownTableAlignment])
     }
 }
 
@@ -170,8 +178,8 @@ private enum RenderCache {
         return cache
     }
 
-    static func groups(for text: String, make: () -> [RenderGroup]) -> [RenderGroup] {
-        let key = text as NSString
+    static func groups(for text: String, incomplete: Bool, make: () -> [RenderGroup]) -> [RenderGroup] {
+        let key = (incomplete ? "1\u{0}" : "0\u{0}") + text as NSString
         if let hit = groupCache.object(forKey: key) { return hit.value }
         let value = make()
         groupCache.setObject(Box(value), forKey: key)
@@ -198,13 +206,14 @@ private enum RenderCache {
 private struct MarkdownTableView: View {
     var headers: [String]
     var rows: [[String]]
+    var alignments: [MarkdownTableAlignment]
 
     var body: some View {
-        let table = Markdown.normalizeTable(headers: headers, rows: rows)
-        let key = MarkdownAttributed.tableKey(headers: table.headers, rows: table.rows)
+        let table = Markdown.normalizeTable(headers: headers, rows: rows, alignments: alignments)
+        let key = MarkdownAttributed.tableKey(headers: table.headers, rows: table.rows, alignments: table.alignments)
         let naturalWidth = MarkdownAttributed.tableNaturalWidth(headers: table.headers, rows: table.rows)
         let attributed = RenderCache.attributed(for: "t\u{0}" + key) {
-            MarkdownAttributed.table(headers: table.headers, rows: table.rows)
+            MarkdownAttributed.table(headers: table.headers, rows: table.rows, alignments: table.alignments)
         }
         let content = SelectableText(
             text: key,
@@ -234,15 +243,32 @@ enum MarkdownAttributed {
             switch block.kind {
             case .paragraph(let text), .quote(let text): return text
             case .heading(let level, let text): return "\(level):\(text)"
-            case .list(let ordered, let items): return (ordered ? "1." : "-") + items.joined(separator: "\n")
+            case .list(let list): return listKey(list)
             case .divider: return "---"
             case .code, .table: return ""
             }
         }.joined(separator: "\n\n")
     }
 
-    static func tableKey(headers: [String], rows: [[String]]) -> String {
-        ([headers] + rows).map { $0.joined(separator: "\t") }.joined(separator: "\n")
+    private static func listKey(_ list: MarkdownList) -> String {
+        let mark = list.ordered ? "1." : "-"
+        return mark + list.items.map { item in
+            let task = item.checked.map { $0 ? "[x]" : "[ ]" } ?? ""
+            let nested = item.nested.map { "\n" + listKey($0) }.joined()
+            return "\(task)\(item.text)\(nested)"
+        }.joined(separator: "\n")
+    }
+
+    static func tableKey(headers: [String], rows: [[String]], alignments: [MarkdownTableAlignment] = []) -> String {
+        let align = alignments.map {
+            switch $0 {
+            case .none: return "-"
+            case .left: return "l"
+            case .center: return "c"
+            case .right: return "r"
+            }
+        }.joined()
+        return align + "\n" + ([headers] + rows).map { $0.joined(separator: "\t") }.joined(separator: "\n")
     }
 
     static func tableNaturalWidth(headers: [String], rows: [[String]]) -> CGFloat {
@@ -251,7 +277,11 @@ enum MarkdownAttributed {
         return ceil(columnWidths(headers: headers, rows: rows, numeric: numeric).reduce(0, +))
     }
 
-    static func table(headers: [String], rows: [[String]]) -> NSAttributedString {
+    static func table(
+        headers: [String],
+        rows: [[String]],
+        alignments: [MarkdownTableAlignment] = []
+    ) -> NSAttributedString {
         let columns = max(headers.count, 1)
         let numeric = Set((0..<columns).filter { isNumericColumn($0, rows: rows) })
         let widths = columnWidths(headers: headers, rows: rows, numeric: numeric)
@@ -305,13 +335,22 @@ enum MarkdownAttributed {
             style.textBlocks = [block]
             style.paragraphSpacing = 0
             style.paragraphSpacingBefore = 0
-            style.lineBreakMode = .byTruncatingTail
+            style.lineBreakMode = .byWordWrapping
             style.hyphenationFactor = 0
             style.minimumLineHeight = lineHeight
-            style.maximumLineHeight = lineHeight
             style.lineBreakStrategy = []
-            if numeric.contains(column) {
+            let align = column < alignments.count ? alignments[column] : .none
+            switch align {
+            case .center:
+                style.alignment = .center
+            case .right:
                 style.alignment = .right
+            case .left:
+                style.alignment = .left
+            case .none:
+                if numeric.contains(column) {
+                    style.alignment = .right
+                }
             }
             content.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: content.length))
             result.append(content)
@@ -409,7 +448,12 @@ enum MarkdownAttributed {
         let blocks = mergeAdjacentLists(blocks)
         let result = NSMutableAttributedString()
         for (index, block) in blocks.enumerated() {
-            let piece = string(for: block, isFirst: index == 0, isLast: index == blocks.count - 1)
+            let isFirst = index == 0
+            let isLast = index == blocks.count - 1
+            let key = "b\u{0}\(isFirst ? "1" : "0")\u{0}\(isLast ? "1" : "0")\u{0}" + blockKey(block)
+            let piece = RenderCache.attributed(for: key) {
+                string(for: block, isFirst: isFirst, isLast: isLast)
+            }
             guard piece.length > 0 else { continue }
             if result.length > 0 {
                 let last = (result.string as NSString).character(at: result.length - 1)
@@ -422,16 +466,27 @@ enum MarkdownAttributed {
         return result
     }
 
+    private static func blockKey(_ block: MarkdownBlock) -> String {
+        switch block.kind {
+        case .paragraph(let text): return "p\u{0}" + text
+        case .quote(let text): return "q\u{0}" + text
+        case .heading(let level, let text): return "h\u{0}\(level)\u{0}" + text
+        case .list(let list): return "l\u{0}" + listKey(list)
+        case .divider: return "hr"
+        case .code, .table: return ""
+        }
+    }
+
     private static func mergeAdjacentLists(_ blocks: [MarkdownBlock]) -> [MarkdownBlock] {
         var result: [MarkdownBlock] = []
         for block in blocks {
-            if case .list(let ordered, let items) = block.kind,
+            if case .list(let list) = block.kind,
                let last = result.indices.last,
-               case .list(let previousOrdered, let previousItems) = result[last].kind,
-               previousOrdered == ordered {
+               case .list(let previous) = result[last].kind,
+               previous.ordered == list.ordered {
                 result[last] = MarkdownBlock(
                     id: result[last].id,
-                    kind: .list(ordered: ordered, items: previousItems + items)
+                    kind: .list(MarkdownList(ordered: list.ordered, items: previous.items + list.items))
                 )
             } else {
                 result.append(block)
@@ -454,8 +509,8 @@ enum MarkdownAttributed {
                 style.lineSpacing = 1
                 style.lineHeightMultiple = 1
             }
-        case .list(let ordered, let items):
-            return list(ordered: ordered, items: items, isLastBlock: isLast)
+        case .list(let list):
+            return renderList(list, depth: 0, isLastBlock: isLast)
         case .quote(let text):
             return quote(text, after: after)
         case .divider:
@@ -465,20 +520,24 @@ enum MarkdownAttributed {
         }
     }
 
-    private static func list(ordered: Bool, items: [String], isLastBlock: Bool) -> NSAttributedString {
+    private static func renderList(_ list: MarkdownList, depth: Int, isLastBlock: Bool) -> NSAttributedString {
         let result = NSMutableAttributedString()
         let lineHeight = ceil(bodyFont.ascender - bodyFont.descender) + 3
         let bulletIndent: CGFloat = 16
-        let baseIndent: CGFloat = ordered ? 0 : bulletIndent
-        let markerWidth: CGFloat = ordered ? 22 : 16
-        let textIndent = ordered ? 0 : baseIndent + markerWidth
-        let nestedIndent = bulletIndent
+        let depthIndent = CGFloat(depth) * 18
+        let maxNumber = list.items.compactMap(\.number).max() ?? list.items.count
+        let markerWidth: CGFloat = list.ordered ? (maxNumber >= 10 ? 28 : 22) : 16
+        let baseIndent: CGFloat = (list.ordered ? 0 : bulletIndent) + depthIndent
+        let textIndent = list.ordered ? depthIndent : baseIndent + markerWidth
+        let continuationIndent = depthIndent + bulletIndent
+        let items = list.items
         for (index, item) in items.enumerated() {
             let isLastItem = index == items.count - 1
+            let isAbsoluteLast = isLastItem && isLastBlock && item.nested.isEmpty
             let marker: String
             let markerAttributes: [NSAttributedString.Key: Any]
-            if ordered {
-                marker = "\(index + 1)."
+            if list.ordered {
+                marker = "\(item.number ?? (index + 1))."
                 markerAttributes = [
                     .font: NSFont.systemFont(ofSize: bodyFont.pointSize, weight: .medium),
                     .foregroundColor: textColor
@@ -490,60 +549,117 @@ enum MarkdownAttributed {
                     .foregroundColor: mutedColor
                 ]
             }
-            let lines = item.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            let lines = item.text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
             let title = lines.first ?? ""
-            let nested = Array(lines.dropFirst())
+            let continuation = Array(lines.dropFirst())
             let heading = NSMutableAttributedString(
-                string: ordered ? "\(marker) " : "\(marker)\t",
+                string: list.ordered ? "\(marker) " : "\(marker)\t",
                 attributes: markerAttributes
             )
+            if let checked = item.checked {
+                heading.append(NSAttributedString(string: checked ? "☑ " : "☐ ", attributes: [
+                    .font: bodyFont,
+                    .foregroundColor: mutedColor
+                ]))
+            }
             heading.append(markdownString(title, font: bodyFont, color: textColor))
-            if !nested.isEmpty || !isLastItem {
+            let hasMore = !continuation.isEmpty || !item.nested.isEmpty || !isAbsoluteLast
+            if hasMore {
                 heading.append(NSAttributedString(string: "\n"))
             }
             result.append(styled(heading) { style in
                 style.headIndent = textIndent
                 style.firstLineHeadIndent = baseIndent
-                style.tabStops = ordered ? [] : [NSTextTab(textAlignment: .left, location: textIndent, options: [:])]
+                style.tabStops = list.ordered ? [] : [NSTextTab(textAlignment: .left, location: textIndent, options: [:])]
                 style.defaultTabInterval = markerWidth
                 style.minimumLineHeight = lineHeight
                 style.lineHeightMultiple = 1
                 style.lineSpacing = 0
                 style.paragraphSpacingBefore = 0
-                style.paragraphSpacing = nested.isEmpty ? (isLastItem ? (isLastBlock ? 0 : 10) : 5) : 3
+                style.paragraphSpacing = continuation.isEmpty && item.nested.isEmpty
+                    ? (isLastItem ? (isLastBlock ? 0 : 10) : 5)
+                    : 3
             })
-            for (nestedIndex, nestedLine) in nested.enumerated() {
-                let isLastNested = nestedIndex == nested.count - 1
+            for (lineIndex, line) in continuation.enumerated() {
+                let isLastLine = lineIndex == continuation.count - 1
                 let piece = NSMutableAttributedString()
-                piece.append(markdownString(nestedLine, font: bodyFont, color: textColor))
-                if !isLastNested || !isLastItem {
+                piece.append(markdownString(line, font: bodyFont, color: textColor))
+                if !isLastLine || !item.nested.isEmpty || !isAbsoluteLast {
                     piece.append(NSAttributedString(string: "\n"))
                 }
                 result.append(styled(piece) { style in
-                    style.headIndent = nestedIndent
-                    style.firstLineHeadIndent = nestedIndent
-                    style.tabStops = [NSTextTab(textAlignment: .left, location: nestedIndent + 14, options: [:])]
+                    style.headIndent = continuationIndent
+                    style.firstLineHeadIndent = continuationIndent
+                    style.tabStops = [NSTextTab(textAlignment: .left, location: continuationIndent + 14, options: [:])]
                     style.defaultTabInterval = 14
                     style.minimumLineHeight = lineHeight
                     style.lineHeightMultiple = 1
                     style.lineSpacing = 0
                     style.paragraphSpacingBefore = 0
-                    style.paragraphSpacing = isLastNested ? (isLastItem ? (isLastBlock ? 0 : 10) : 5) : 3
+                    style.paragraphSpacing = isLastLine && item.nested.isEmpty
+                        ? (isLastItem ? (isLastBlock ? 0 : 10) : 5)
+                        : 3
                 })
+            }
+            for (nestedIndex, nested) in item.nested.enumerated() {
+                let nestedIsLast = isLastItem && nestedIndex == item.nested.count - 1
+                result.append(renderList(nested, depth: depth + 1, isLastBlock: isLastBlock && nestedIsLast))
             }
         }
         return result
     }
 
     private static func quote(_ text: String, after: CGFloat) -> NSAttributedString {
-        let block = NSTextBlock()
-        block.setWidth(2, type: .absoluteValueType, for: .border, edge: .minX)
-        block.setBorderColor(hairlineColor, for: .minX)
-        block.setWidth(10, type: .absoluteValueType, for: .padding, edge: .minX)
-        return styled(markdownString(text, font: bodyFont, color: mutedColor)) { style in
-            style.textBlocks = [block]
-            applyBodyRhythm(style, after: after)
+        let inner = Markdown.parse(text).filter {
+            switch $0.kind {
+            case .code, .table: return false
+            default: return true
+            }
         }
+        let content: NSMutableAttributedString
+        if isPlainQuote(inner, source: text) {
+            content = markdownString(text, font: bodyFont, color: mutedColor)
+        } else {
+            content = NSMutableAttributedString(attributedString: prose(inner))
+            recolorNonLinks(content, color: mutedColor)
+        }
+        return applyQuoteBar(content, after: after)
+    }
+
+    private static func isPlainQuote(_ blocks: [MarkdownBlock], source: String) -> Bool {
+        if blocks.isEmpty { return true }
+        guard blocks.count == 1, case .paragraph(let only) = blocks[0].kind else { return false }
+        return only == source
+    }
+
+    private static func recolorNonLinks(_ string: NSMutableAttributedString, color: NSColor) {
+        let full = NSRange(location: 0, length: string.length)
+        string.enumerateAttribute(.link, in: full) { value, range, _ in
+            guard value == nil else { return }
+            string.addAttribute(.foregroundColor, value: color, range: range)
+        }
+    }
+
+    private static func applyQuoteBar(_ string: NSMutableAttributedString, after: CGFloat) -> NSMutableAttributedString {
+        guard string.length > 0 else { return string }
+        let ns = string.string as NSString
+        var location = 0
+        while location < ns.length {
+            let paragraph = ns.paragraphRange(for: NSRange(location: location, length: 0))
+            let existing = string.attribute(.paragraphStyle, at: paragraph.location, effectiveRange: nil) as? NSParagraphStyle
+            let style = (existing?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+            let block = NSTextBlock()
+            block.setWidth(2, type: .absoluteValueType, for: .border, edge: .minX)
+            block.setBorderColor(hairlineColor, for: .minX)
+            block.setWidth(10, type: .absoluteValueType, for: .padding, edge: .minX)
+            style.textBlocks = [block] + style.textBlocks
+            if NSMaxRange(paragraph) >= ns.length {
+                applyBodyRhythm(style, after: after)
+            }
+            string.addAttribute(.paragraphStyle, value: style, range: paragraph)
+            location = NSMaxRange(paragraph)
+        }
+        return string
     }
 
     private static func divider(after: CGFloat) -> NSAttributedString {
@@ -593,6 +709,10 @@ enum MarkdownAttributed {
                 }
             }
             next[.font] = styledFont(base: font, existing: attributes[.font] as? NSFont, intent: intent)
+            if intent?.contains(.strikethrough) == true {
+                next[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+                next[.strikethroughColor] = color
+            }
             if attributes[.link] == nil {
                 next[.foregroundColor] = color
             } else {

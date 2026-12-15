@@ -307,7 +307,7 @@ private struct SelectableTextView: NSViewRepresentable {
         tv.textContainer?.lineFragmentPadding = 0
         tv.textContainer?.widthTracksTextView = false
         tv.textContainer?.heightTracksTextView = false
-        tv.textContainer?.lineBreakMode = style == .table ? .byClipping : .byWordWrapping
+        tv.textContainer?.lineBreakMode = .byWordWrapping
         tv.minSize = .zero
         tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         tv.font = Self.bodyFont
@@ -335,7 +335,7 @@ private struct SelectableTextView: NSViewRepresentable {
         let tv = host.textView
         let width: CGFloat
         if style == .table {
-            width = ceil(minWidth ?? TextMeasureCache.width[text] ?? 1)
+            width = ceil(minWidth ?? TextMeasureCache.width(for: text) ?? 1)
         } else {
             let raw = proposal.width ?? host.bounds.width
             if !raw.isFinite || raw <= 1 || raw > 4000 {
@@ -344,7 +344,7 @@ private struct SelectableTextView: NSViewRepresentable {
             width = floor(raw)
         }
         let key = TextMeasureCache.MeasureKey(text: text, width: width, style: style)
-        if let cached = TextMeasureCache.height[key] {
+        if let cached = TextMeasureCache.height(for: key) {
             host.measuredHeight = cached
             return CGSize(width: width, height: cached)
         }
@@ -352,13 +352,13 @@ private struct SelectableTextView: NSViewRepresentable {
         let height = Self.measure(
             string,
             width: width,
-            extra: style == .table ? 0 : 2,
-            wrapping: style != .table
+            extra: 2,
+            wrapping: true
         )
-        TextMeasureCache.height[key] = height
+        TextMeasureCache.setHeight(height, for: key)
         host.measuredHeight = height
         if style == .table, minWidth == nil {
-            TextMeasureCache.width[text] = Self.measureWidth(string)
+            TextMeasureCache.setWidth(Self.measureWidth(string), for: text)
         }
         return CGSize(width: width, height: height)
     }
@@ -401,7 +401,7 @@ private struct SelectableTextView: NSViewRepresentable {
         let color = Theme.NS.text
 
         tv.tableMinWidth = style == .table ? minWidth : nil
-        tv.textContainer?.lineBreakMode = style == .table ? .byClipping : .byWordWrapping
+        tv.textContainer?.lineBreakMode = .byWordWrapping
         guard tv.sourceText != text || tv.sourceStyle != style else {
             if style == .plain, tv.hasLinks != true {
                 tv.font = font
@@ -487,8 +487,36 @@ private enum TextMeasureCache {
         var style: SelectableText.Style
     }
 
-    static var height: [MeasureKey: CGFloat] = [:]
-    static var width: [String: CGFloat] = [:]
+    private static let heightCache: NSCache<NSString, NSNumber> = {
+        let cache = NSCache<NSString, NSNumber>()
+        cache.countLimit = 800
+        return cache
+    }()
+    private static let widthCache: NSCache<NSString, NSNumber> = {
+        let cache = NSCache<NSString, NSNumber>()
+        cache.countLimit = 200
+        return cache
+    }()
+
+    private static func heightKey(_ key: MeasureKey) -> NSString {
+        "\(key.style)-\(key.width)-\(key.text)" as NSString
+    }
+
+    static func height(for key: MeasureKey) -> CGFloat? {
+        heightCache.object(forKey: heightKey(key)).map { CGFloat(truncating: $0) }
+    }
+
+    static func setHeight(_ value: CGFloat, for key: MeasureKey) {
+        heightCache.setObject(NSNumber(value: value), forKey: heightKey(key))
+    }
+
+    static func width(for text: String) -> CGFloat? {
+        widthCache.object(forKey: text as NSString).map { CGFloat(truncating: $0) }
+    }
+
+    static func setWidth(_ value: CGFloat, for text: String) {
+        widthCache.setObject(NSNumber(value: value), forKey: text as NSString)
+    }
 }
 
 private final class FittingTextView: NSTextView {

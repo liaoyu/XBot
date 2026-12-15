@@ -74,6 +74,12 @@ let tests: [(String, () throws -> Void)] = [
     ("Markdown.dropsTrailingEmptyTableColumns", MarkdownTests.dropsTrailingEmptyTableColumns),
     ("Markdown.highlightMarksKeywordsStringsAndComments", MarkdownTests.highlightMarksKeywordsStringsAndComments),
     ("Markdown.numericTableValueKeepsCountsAndRejectsLongIDs", MarkdownTests.numericTableValueKeepsCountsAndRejectsLongIDs),
+    ("Markdown.parsesPlusAndTaskLists", MarkdownTests.parsesPlusAndTaskLists),
+    ("Markdown.keepsOrderedStartNumbers", MarkdownTests.keepsOrderedStartNumbers),
+    ("Markdown.fenceLanguageTakesFirstToken", MarkdownTests.fenceLanguageTakesFirstToken),
+    ("Markdown.parsesTableAlignments", MarkdownTests.parsesTableAlignments),
+    ("Markdown.plainTextKeepsSnakeCase", MarkdownTests.plainTextKeepsSnakeCase),
+    ("Markdown.quoteKeepsInnerList", MarkdownTests.quoteKeepsInnerList),
 ]
 
 var failed = 0

@@ -1,5 +1,36 @@
 import Foundation
 
+public enum MarkdownTableAlignment: Equatable {
+    case none
+    case left
+    case center
+    case right
+}
+
+public struct MarkdownList: Equatable {
+    public var ordered: Bool
+    public var items: [MarkdownListItem]
+
+    public init(ordered: Bool, items: [MarkdownListItem]) {
+        self.ordered = ordered
+        self.items = items
+    }
+}
+
+public struct MarkdownListItem: Equatable {
+    public var text: String
+    public var number: Int?
+    public var checked: Bool?
+    public var nested: [MarkdownList]
+
+    public init(text: String, number: Int? = nil, checked: Bool? = nil, nested: [MarkdownList] = []) {
+        self.text = text
+        self.number = number
+        self.checked = checked
+        self.nested = nested
+    }
+}
+
 public struct MarkdownBlock: Equatable, Identifiable {
     public var id: String
     public var kind: Kind
@@ -13,8 +44,8 @@ public struct MarkdownBlock: Equatable, Identifiable {
         case paragraph(String)
         case heading(level: Int, text: String)
         case code(language: String, text: String)
-        case list(ordered: Bool, items: [String])
-        case table(headers: [String], rows: [[String]])
+        case list(MarkdownList)
+        case table(headers: [String], rows: [[String]], alignments: [MarkdownTableAlignment])
         case quote(String)
         case divider
     }
@@ -41,11 +72,12 @@ public enum Markdown {
                 continue
             }
 
-            if trimmed.hasPrefix("```") {
-                let language = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+            if isFence(trimmed) {
+                let language = fenceLanguage(trimmed)
+                let marker = trimmed.hasPrefix("~~~") ? "~~~" : "```"
                 index += 1
                 var body: [String] = []
-                while index < lines.count, !lines[index].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                while index < lines.count, !lines[index].trimmingCharacters(in: .whitespaces).hasPrefix(marker) {
                     body.append(lines[index])
                     index += 1
                 }
@@ -67,6 +99,7 @@ public enum Markdown {
             }
 
             if isTableRow(line), index + 1 < lines.count, isTableSeparator(lines[index + 1]) {
+                let alignments = tableAlignments(lines[index + 1])
                 var rows = [splitCells(line)]
                 index += 2
                 while index < lines.count, isTableRow(lines[index]) {
@@ -74,42 +107,13 @@ public enum Markdown {
                     index += 1
                 }
                 let headers = rows.removeFirst()
-                let table = normalizeTable(headers: headers, rows: rows)
-                append(.table(headers: table.headers, rows: table.rows))
+                let table = normalizeTable(headers: headers, rows: rows, alignments: alignments)
+                append(.table(headers: table.headers, rows: table.rows, alignments: table.alignments))
                 continue
             }
 
             if let item = listItem(from: line) {
-                var items = [item.text]
-                let ordered = item.ordered
-                let indent = item.indent
-                index += 1
-                while index < lines.count {
-                    let next = lines[index]
-                    let nextTrimmed = next.trimmingCharacters(in: .whitespaces)
-                    if nextTrimmed.isEmpty {
-                        let lookahead = lines[(index + 1)...].first {
-                            !$0.trimmingCharacters(in: .whitespaces).isEmpty
-                        }
-                        if let lookahead, continuesList(lookahead, ordered: ordered, indent: indent) {
-                            index += 1
-                            continue
-                        }
-                        break
-                    }
-                    if let nextItem = listItem(from: next), nextItem.ordered == ordered, nextItem.indent == indent {
-                        items.append(nextItem.text)
-                        index += 1
-                        continue
-                    }
-                    if leadingIndent(next) > indent {
-                        items[items.count - 1] += "\n" + nestedContent(next)
-                        index += 1
-                        continue
-                    }
-                    break
-                }
-                append(.list(ordered: ordered, items: items))
+                append(.list(readList(startingAt: &index, lines: lines, ordered: item.ordered, indent: item.indent)))
                 continue
             }
 
@@ -132,7 +136,7 @@ public enum Markdown {
                 let next = lines[index]
                 let nextTrimmed = next.trimmingCharacters(in: .whitespaces)
                 if nextTrimmed.isEmpty { break }
-                if nextTrimmed.hasPrefix("```") { break }
+                if isFence(nextTrimmed) { break }
                 if heading(from: nextTrimmed) != nil { break }
                 if isRule(nextTrimmed) { break }
                 if isTableRow(next), index + 1 < lines.count, isTableSeparator(lines[index + 1]) { break }
@@ -149,8 +153,14 @@ public enum Markdown {
 
     public static func plainText(_ markdown: String) -> String {
         markdown
+            .replacingOccurrences(of: #"!\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
             .replacingOccurrences(of: #"\[([^\]]+)\]\([^)]+\)"#, with: "$1", options: .regularExpression)
-            .replacingOccurrences(of: "[*`_]", with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\*\*(.+?)\*\*"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: #"__(.+?)__"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: #"~~(.+?)~~"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: #"(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: #"(?<![A-Za-z0-9_])_(?!_)(.+?)(?<!_)_(?![A-Za-z0-9_])"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: "`([^`]+)`", with: "$1", options: .regularExpression)
     }
 
     /// Counts and prices stay numeric; long digit IDs do not.
@@ -196,6 +206,21 @@ public enum Markdown {
             || compact.allSatisfy { $0 == "_" }
     }
 
+    private static func isFence(_ trimmed: String) -> Bool {
+        trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~")
+    }
+
+    private static func fenceLanguage(_ trimmed: String) -> String {
+        var rest = trimmed
+        if rest.hasPrefix("```") || rest.hasPrefix("~~~") {
+            rest = String(rest.dropFirst(3))
+        }
+        rest = rest.trimmingCharacters(in: .whitespaces)
+        guard !rest.isEmpty else { return "" }
+        let token = rest.split(whereSeparator: { $0.isWhitespace || $0 == "{" || $0 == "," }).first.map(String.init) ?? rest
+        return token.hasPrefix(".") ? String(token.dropFirst()) : token
+    }
+
     private static func isTableRow(_ line: String) -> Bool {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         return trimmed.contains("|") && !isTableSeparator(trimmed)
@@ -210,6 +235,20 @@ public enum Markdown {
         }
     }
 
+    private static func tableAlignments(_ line: String) -> [MarkdownTableAlignment] {
+        splitCells(line).map { cell in
+            let trimmed = cell.trimmingCharacters(in: .whitespaces)
+            let leading = trimmed.hasPrefix(":")
+            let trailing = trimmed.hasSuffix(":")
+            switch (leading, trailing) {
+            case (true, true): return .center
+            case (false, true): return .right
+            case (true, false): return .left
+            default: return .none
+            }
+        }
+    }
+
     private static func splitCells(_ line: String) -> [String] {
         var trimmed = line.trimmingCharacters(in: .whitespaces)
         if trimmed.hasPrefix("|") { trimmed.removeFirst() }
@@ -218,18 +257,33 @@ public enum Markdown {
             .map { $0.trimmingCharacters(in: .whitespaces) }
     }
 
-    private static func listItem(from line: String) -> (ordered: Bool, text: String, indent: Int)? {
+    private static func listItem(from line: String) -> (ordered: Bool, text: String, indent: Int, number: Int?)? {
         let indent = leadingIndent(line)
         let trimmed = line.trimmingCharacters(in: .whitespaces)
-        if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
-            return (false, String(trimmed.dropFirst(2)), indent)
+        if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("+ ") {
+            return (false, String(trimmed.dropFirst(2)), indent, nil)
         }
         guard let dot = trimmed.firstIndex(of: "."),
               trimmed[..<dot].allSatisfy(\.isNumber),
               !trimmed[..<dot].isEmpty else { return nil }
         let rest = trimmed[dot...]
         guard rest.hasPrefix(". ") else { return nil }
-        return (true, String(rest.dropFirst(2)), indent)
+        return (true, String(rest.dropFirst(2)), indent, Int(trimmed[..<dot]))
+    }
+
+    private static func taskMarker(from text: String) -> (checked: Bool?, text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("[") else { return (nil, text) }
+        let rest = trimmed.dropFirst()
+        guard let close = rest.firstIndex(of: "]") else { return (nil, text) }
+        let mark = rest[..<close].trimmingCharacters(in: .whitespaces)
+        let after = rest[rest.index(after: close)...]
+        let remainder = after.first?.isWhitespace == true
+            ? String(after.drop(while: \.isWhitespace))
+            : String(after)
+        if mark.isEmpty { return (false, remainder) }
+        if mark == "x" || mark == "X" { return (true, remainder) }
+        return (nil, text)
     }
 
     private static func leadingIndent(_ line: String) -> Int {
@@ -247,27 +301,77 @@ public enum Markdown {
     }
 
     private static func continuesList(_ line: String, ordered: Bool, indent: Int) -> Bool {
-        if let item = listItem(from: line), item.ordered == ordered, item.indent == indent {
-            return true
+        if let item = listItem(from: line) {
+            if item.indent == indent { return item.ordered == ordered }
+            return item.indent > indent
         }
         return leadingIndent(line) > indent
     }
 
-    private static func nestedContent(_ line: String) -> String {
-        if let nested = listItem(from: line), !nested.ordered {
-            return "• " + nested.text
+    private static func readList(
+        startingAt index: inout Int,
+        lines: [String],
+        ordered: Bool,
+        indent: Int
+    ) -> MarkdownList {
+        var items: [MarkdownListItem] = []
+        while index < lines.count {
+            let next = lines[index]
+            let nextTrimmed = next.trimmingCharacters(in: .whitespaces)
+            if nextTrimmed.isEmpty {
+                let lookahead = lines[(index + 1)...].first {
+                    !$0.trimmingCharacters(in: .whitespaces).isEmpty
+                }
+                if let lookahead, continuesList(lookahead, ordered: ordered, indent: indent) {
+                    index += 1
+                    continue
+                }
+                break
+            }
+            if let nextItem = listItem(from: next), nextItem.indent == indent {
+                if nextItem.ordered != ordered { break }
+                let task = taskMarker(from: nextItem.text)
+                items.append(MarkdownListItem(
+                    text: task.text,
+                    number: nextItem.number,
+                    checked: task.checked
+                ))
+                index += 1
+                continue
+            }
+            if leadingIndent(next) > indent, !items.isEmpty {
+                if let nestedItem = listItem(from: next) {
+                    items[items.count - 1].nested.append(
+                        readList(startingAt: &index, lines: lines, ordered: nestedItem.ordered, indent: nestedItem.indent)
+                    )
+                } else {
+                    items[items.count - 1].text += "\n" + nextTrimmed
+                    index += 1
+                }
+                continue
+            }
+            break
         }
-        return line.trimmingCharacters(in: .whitespaces)
+        return MarkdownList(ordered: ordered, items: items)
     }
 
-    public static func normalizeTable(headers: [String], rows: [[String]]) -> (headers: [String], rows: [[String]]) {
-        let width = max(headers.count, rows.map(\.count).max() ?? 0)
+    public static func normalizeTable(
+        headers: [String],
+        rows: [[String]],
+        alignments: [MarkdownTableAlignment] = []
+    ) -> (headers: [String], rows: [[String]], alignments: [MarkdownTableAlignment]) {
+        let width = max(headers.count, rows.map(\.count).max() ?? 0, alignments.count)
         func padded(_ cells: [String]) -> [String] {
             if cells.count >= width { return Array(cells.prefix(width)) }
             return cells + Array(repeating: "", count: width - cells.count)
         }
+        func paddedAlign(_ values: [MarkdownTableAlignment]) -> [MarkdownTableAlignment] {
+            if values.count >= width { return Array(values.prefix(width)) }
+            return values + Array(repeating: .none, count: width - values.count)
+        }
         var nextHeaders = padded(headers)
         var nextRows = rows.map(padded)
+        var nextAlign = paddedAlign(alignments)
         while nextHeaders.count > 1 {
             let last = (nextHeaders.last ?? "").trimmingCharacters(in: .whitespaces)
             let empty = last.isEmpty && nextRows.allSatisfy {
@@ -276,8 +380,9 @@ public enum Markdown {
             guard empty, nextHeaders.count > 1 else { break }
             nextHeaders.removeLast()
             nextRows = nextRows.map { Array($0.dropLast()) }
+            if !nextAlign.isEmpty { nextAlign.removeLast() }
         }
-        return (nextHeaders, nextRows)
+        return (nextHeaders, nextRows, nextAlign)
     }
 
     private static func quoteLine(_ trimmed: String) -> String {

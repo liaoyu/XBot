@@ -16,7 +16,7 @@ enum MarkdownTests {
             throw TestFailure(description: "expected paragraph")
         }
         try expect(intro.contains("**13**"))
-        guard case .table(let headers, let rows) = blocks[1].kind else {
+        guard case .table(let headers, let rows, _) = blocks[1].kind else {
             throw TestFailure(description: "expected table")
         }
         try expectEqual(headers, ["PR", "标题", "分支", "打开时间"])
@@ -46,16 +46,16 @@ enum MarkdownTests {
         }
         try expectEqual(language, "swift")
         try expectEqual(code, "let n = 1")
-        guard case .list(let unordered, let bullets) = blocks[2].kind else {
+        guard case .list(let bullets) = blocks[2].kind else {
             throw TestFailure(description: "expected bullets")
         }
-        try expect(!unordered)
-        try expectEqual(bullets, ["one", "two"])
-        guard case .list(let ordered, let numbers) = blocks[3].kind else {
+        try expect(!bullets.ordered)
+        try expectEqual(bullets.items.map(\.text), ["one", "two"])
+        guard case .list(let numbers) = blocks[3].kind else {
             throw TestFailure(description: "expected numbered list")
         }
-        try expect(ordered)
-        try expectEqual(numbers, ["first", "second"])
+        try expect(numbers.ordered)
+        try expectEqual(numbers.items.map(\.text), ["first", "second"])
     }
 
     static func ignoresIncompleteTableWithoutSeparator() throws {
@@ -127,15 +127,15 @@ enum MarkdownTests {
         """
         let blocks = Markdown.parse(source)
         try expectEqual(blocks.count, 4)
-        guard case .list(let unordered, let bullets) = blocks[1].kind else {
+        guard case .list(let bullets) = blocks[1].kind else {
             throw TestFailure(description: "expected hardware list")
         }
-        try expect(!unordered)
-        try expectEqual(bullets, ["**机型**：Intel X79", "**CPU**：Xeon", "内存：31 GB"])
-        guard case .list(_, let billing) = blocks[3].kind else {
+        try expect(!bullets.ordered)
+        try expectEqual(bullets.items.map(\.text), ["**机型**：Intel X79", "**CPU**：Xeon", "内存：31 GB"])
+        guard case .list(let billing) = blocks[3].kind else {
             throw TestFailure(description: "expected billing list")
         }
-        try expectEqual(billing, ["按月"])
+        try expectEqual(billing.items.map(\.text), ["按月"])
     }
 
     static func keepsOrderedNumbersWithNestedLists() throws {
@@ -165,24 +165,30 @@ enum MarkdownTests {
             throw TestFailure(description: "expected intro")
         }
         try expectEqual(intro, "**已完成**")
-        guard case .list(let ordered, let items) = blocks[1].kind else {
+        guard case .list(let list) = blocks[1].kind else {
             throw TestFailure(description: "expected numbered list")
         }
-        try expect(ordered)
-        try expectEqual(items.count, 4)
-        try expectEqual(items[0], "换票（空票卡死根因）\n• 校验微信\n• Setex 覆盖写入")
-        try expectEqual(items[1], "41001 自愈\n发模板、拉关注")
-        try expectEqual(items[2], "关注同步\n• SCAN 走和 subscribe 同一套绑定")
-        try expectEqual(items[3], "其它收口\n• 回调日志不再打完整 token")
+        try expect(list.ordered)
+        try expectEqual(list.items.count, 4)
+        try expectEqual(list.items[0].text, "换票（空票卡死根因）")
+        try expectEqual(list.items[0].nested.count, 1)
+        try expect(!list.items[0].nested[0].ordered)
+        try expectEqual(list.items[0].nested[0].items.map(\.text), ["校验微信", "Setex 覆盖写入"])
+        try expectEqual(list.items[1].text, "41001 自愈\n发模板、拉关注")
+        try expectEqual(list.items[2].text, "关注同步")
+        try expectEqual(list.items[2].nested[0].items.map(\.text), ["SCAN 走和 subscribe 同一套绑定"])
+        try expectEqual(list.items[3].text, "其它收口")
+        try expectEqual(list.items[3].nested[0].items.map(\.text), ["回调日志不再打完整 token"])
+        try expectEqual(list.items.map(\.number), [1, 2, 3, 4])
         guard case .paragraph(let outro) = blocks[2].kind else {
             throw TestFailure(description: "expected outro")
         }
         try expectEqual(outro, "**测过**")
-        guard case .list(let unordered, let bullets) = blocks[3].kind else {
+        guard case .list(let bullets) = blocks[3].kind else {
             throw TestFailure(description: "expected trailing bullets")
         }
-        try expect(!unordered)
-        try expectEqual(bullets, ["./cmd/a/"])
+        try expect(!bullets.ordered)
+        try expectEqual(bullets.items.map(\.text), ["./cmd/a/"])
     }
 
     static func dropsTrailingEmptyTableColumns() throws {
@@ -193,10 +199,109 @@ enum MarkdownTests {
         | 注册 | 9 | |
         """
         let blocks = Markdown.parse(source)
-        guard case .table(let headers, let rows) = blocks[0].kind else {
+        guard case .table(let headers, let rows, _) = blocks[0].kind else {
             throw TestFailure(description: "expected table")
         }
         try expectEqual(headers, ["类型", "条数"])
         try expectEqual(rows, [["登录", "90"], ["注册", "9"]])
+    }
+
+    static func parsesPlusAndTaskLists() throws {
+        let source = """
+        + one
+        + [ ] two
+        + [x] three
+        """
+        let blocks = Markdown.parse(source)
+        try expectEqual(blocks.count, 1)
+        guard case .list(let list) = blocks[0].kind else {
+            throw TestFailure(description: "expected plus list")
+        }
+        try expect(!list.ordered)
+        try expectEqual(list.items.map(\.text), ["one", "two", "three"])
+        try expectEqual(list.items.map(\.checked), [nil, false, true])
+    }
+
+    static func keepsOrderedStartNumbers() throws {
+        let source = """
+        3. three
+        4. four
+        """
+        let blocks = Markdown.parse(source)
+        guard case .list(let list) = blocks[0].kind else {
+            throw TestFailure(description: "expected ordered list")
+        }
+        try expect(list.ordered)
+        try expectEqual(list.items.map(\.number), [3, 4])
+        try expectEqual(list.items.map(\.text), ["three", "four"])
+    }
+
+    static func fenceLanguageTakesFirstToken() throws {
+        let source = """
+        ```swift title="a.swift"
+        let n = 1
+        ```
+
+        ~~~js
+        const n = 1
+        ~~~
+        """
+        let blocks = Markdown.parse(source)
+        try expectEqual(blocks.count, 2)
+        guard case .code(let swift, let swiftBody) = blocks[0].kind else {
+            throw TestFailure(description: "expected swift fence")
+        }
+        try expectEqual(swift, "swift")
+        try expectEqual(swiftBody, "let n = 1")
+        guard case .code(let js, let jsBody) = blocks[1].kind else {
+            throw TestFailure(description: "expected tilde fence")
+        }
+        try expectEqual(js, "js")
+        try expectEqual(jsBody, "const n = 1")
+    }
+
+    static func parsesTableAlignments() throws {
+        let source = """
+        | left | center | right | none |
+        | :--- | :---: | ---: | --- |
+        | a | b | c | d |
+        """
+        let blocks = Markdown.parse(source)
+        guard case .table(let headers, let rows, let alignments) = blocks[0].kind else {
+            throw TestFailure(description: "expected aligned table")
+        }
+        try expectEqual(headers, ["left", "center", "right", "none"])
+        try expectEqual(rows, [["a", "b", "c", "d"]])
+        try expectEqual(alignments, [.left, .center, .right, .none])
+    }
+
+    static func plainTextKeepsSnakeCase() throws {
+        try expectEqual(Markdown.plainText("use foo_bar_baz here"), "use foo_bar_baz here")
+        try expectEqual(Markdown.plainText("_italic_ and **bold**"), "italic and bold")
+        try expectEqual(Markdown.plainText("~~gone~~"), "gone")
+        try expectEqual(Markdown.plainText("![alt](https://x)"), "alt")
+    }
+
+    static func quoteKeepsInnerList() throws {
+        let source = """
+        > note
+        > - one
+        > - two
+        """
+        let blocks = Markdown.parse(source)
+        try expectEqual(blocks.count, 1)
+        guard case .quote(let text) = blocks[0].kind else {
+            throw TestFailure(description: "expected quote")
+        }
+        let inner = Markdown.parse(text)
+        try expectEqual(inner.count, 2)
+        guard case .paragraph(let intro) = inner[0].kind else {
+            throw TestFailure(description: "expected quote intro")
+        }
+        try expectEqual(intro, "note")
+        guard case .list(let list) = inner[1].kind else {
+            throw TestFailure(description: "expected quote list")
+        }
+        try expectEqual(list.items.map(\.text), ["one", "two"])
     }
 }
