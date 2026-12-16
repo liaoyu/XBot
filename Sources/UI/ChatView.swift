@@ -271,15 +271,15 @@ struct SelectableText: View {
 
     var body: some View {
         let view = SelectableTextView(text: text, style: style, attributed: attributed, minWidth: minWidth)
-            .frame(
-                minWidth: minWidth,
-                maxWidth: style == .table ? minWidth : .infinity,
-                alignment: .leading
-            )
-        if style == .table {
-            view
-        } else {
+        switch style {
+        case .table:
+            view.frame(minWidth: minWidth, maxWidth: minWidth, alignment: .leading)
+        case .plain:
             view.clipped()
+        case .prose:
+            view
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .clipped()
         }
     }
 }
@@ -334,8 +334,18 @@ private struct SelectableTextView: NSViewRepresentable {
         apply(host.textView)
         let tv = host.textView
         let width: CGFloat
+        let string = tv.attributedString()
         if style == .table {
             width = ceil(minWidth ?? TextMeasureCache.width(for: text) ?? 1)
+        } else if style == .plain {
+            let cacheKey = "plain\u{0}\(text)"
+            let natural = max(ceil(TextMeasureCache.width(for: cacheKey) ?? Self.measureWidth(string)), 1)
+            TextMeasureCache.setWidth(natural, for: cacheKey)
+            if let available = proposal.width, available.isFinite, available > 1, available <= 4000 {
+                width = min(floor(available), natural)
+            } else {
+                width = natural
+            }
         } else {
             let raw = proposal.width ?? host.bounds.width
             if !raw.isFinite || raw <= 1 || raw > 4000 {
@@ -348,7 +358,6 @@ private struct SelectableTextView: NSViewRepresentable {
             host.measuredHeight = cached
             return CGSize(width: width, height: cached)
         }
-        let string = tv.attributedString()
         let height = Self.measure(
             string,
             width: width,
@@ -1120,6 +1129,13 @@ private final class ChatNSScrollView: NSScrollView {
     }
 
     private var lastVerticalScroll: CFTimeInterval = 0
+    private var wheelAxis = WheelAxis.undecided
+
+    private enum WheelAxis {
+        case undecided
+        case vertical
+        case horizontal
+    }
 
     /// The position is pinned or reset on every conversation switch, so restoring it is useless,
     /// and invalidating on each scroll step schedules a costly window-state flush.
@@ -1142,6 +1158,7 @@ private final class ChatNSScrollView: NSScrollView {
         if newWindow == nil {
             stopSmoothScroll()
             removeKeyMonitor()
+            wheelAxis = .undecided
         }
     }
 
@@ -1227,19 +1244,56 @@ private final class ChatNSScrollView: NSScrollView {
     /// Hit-testing the whole SwiftUI document is expensive, and while scrolling AppKit does it
     /// for every wheel event plus every frame's cursor update. Vertical scrolls end up here anyway;
     /// horizontal ones still reach nested code/table scrollers, and clicks always hit-test normally.
+    ///
+    /// Trackpads mix X/Y deltas and emit `mayBegin` with zeros, so a per-event `dy > dx` check
+    /// keeps falling into code/table trees. Lock the axis for the whole gesture instead.
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard frame.contains(point) else { return super.hitTest(point) }
         let event = NSApp.currentEvent
         if let event, event.type == .scrollWheel {
-            let dx = abs(event.scrollingDeltaX)
-            let dy = abs(event.scrollingDeltaY)
-            if dy > dx || (!event.momentumPhase.isEmpty && dy >= dx) {
+            if claimsVerticalWheel(event) {
+                lastVerticalScroll = CACurrentMediaTime()
                 return self
             }
-        } else if CACurrentMediaTime() - lastVerticalScroll < 0.25, !Self.isButtonEvent(event) {
+            return super.hitTest(point)
+        }
+        if CACurrentMediaTime() - lastVerticalScroll < 0.3, !Self.isButtonEvent(event) {
             return self
         }
         return super.hitTest(point)
+    }
+
+    private func claimsVerticalWheel(_ event: NSEvent) -> Bool {
+        let phase = event.phase
+        let momentum = event.momentumPhase
+        if phase.contains(.began) || phase.contains(.mayBegin) {
+            wheelAxis = .undecided
+        }
+        if momentum.contains(.ended) || momentum.contains(.cancelled) || phase.contains(.cancelled) {
+            let claim = wheelAxis != .horizontal
+            wheelAxis = .undecided
+            return claim
+        }
+
+        // Discrete mouse wheels have no gesture phases.
+        if phase.isEmpty && momentum.isEmpty {
+            return abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX)
+        }
+
+        if wheelAxis == .horizontal {
+            return false
+        }
+
+        let dx = abs(event.scrollingDeltaX)
+        let dy = abs(event.scrollingDeltaY)
+        if dx > dy * 1.35, dx > 1 {
+            wheelAxis = .horizontal
+            return false
+        }
+        if dy > dx, dy > 0.5 {
+            wheelAxis = .vertical
+        }
+        return true
     }
 
     private static func isButtonEvent(_ event: NSEvent?) -> Bool {
