@@ -50,6 +50,7 @@ let tests: [(String, () throws -> Void)] = [
     ("MessageParsing.parsesUserMessageFromCodable", MessageParsingTests.parsesUserMessageFromCodable),
     ("MessageParsing.parsesUserFilesFromCodable", MessageParsingTests.parsesUserFilesFromCodable),
     ("MessageParsing.parsesUserFilesFromDictionary", MessageParsingTests.parsesUserFilesFromDictionary),
+    ("MessageParsing.prefersEmbeddedFileDataOverLocalURI", MessageParsingTests.prefersEmbeddedFileDataOverLocalURI),
     ("MessageParsing.parsesAssistantToolsAndText", MessageParsingTests.parsesAssistantToolsAndText),
     ("MessageParsing.decodesMessageListJSON", MessageParsingTests.decodesMessageListJSON),
     ("MessageParsing.marksAssistantIncompleteWhenToolStillRunning", MessageParsingTests.marksAssistantIncompleteWhenToolStillRunning),

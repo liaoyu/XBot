@@ -102,6 +102,26 @@ enum MessageParsingTests {
         try expectEqual(item?.attachments.first?.mime, "application/pdf")
     }
 
+    static func prefersEmbeddedFileDataOverLocalURI() throws {
+        let raw = OCRawMessage(
+            id: "u1",
+            type: "user",
+            text: "see",
+            files: [
+                OCRawFile(
+                    name: "IMG_4641.PNG",
+                    mime: "image/jpeg",
+                    data: "/9j/4AAQ",
+                    source: OCRawFileSource(uri: "file:///Users/django/Downloads/IMG_4641.PNG")
+                ),
+            ]
+        )
+        let item = MessageParsing.chatItem(from: raw)
+        try expectEqual(item?.attachments.first?.name, "IMG_4641.PNG")
+        try expectEqual(item?.attachments.first?.mime, "image/jpeg")
+        try expectEqual(item?.attachments.first?.uri, "data:image/jpeg;base64,/9j/4AAQ")
+    }
+
     static func marksAssistantIncompleteWhenToolStillRunning() throws {
         let raw = OCRawMessage(
             id: "a1",

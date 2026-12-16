@@ -316,14 +316,14 @@ public enum ChatLogic {
         return files.compactMap { file in
             let name = file.name?.trimmingCharacters(in: .whitespacesAndNewlines)
             let displayName = (name?.isEmpty == false) ? name! : "附件"
+            if let data = file.data?.trimmingCharacters(in: .whitespacesAndNewlines), !data.isEmpty {
+                let mime = file.mime?.isEmpty == false ? file.mime! : "application/octet-stream"
+                return ChatAttachment(name: displayName, mime: mime, uri: "data:\(mime);base64,\(data)")
+            }
             let rawURI = (file.uri ?? file.source?.uri)?.trimmingCharacters(in: .whitespacesAndNewlines)
             if let uri = rawURI, !uri.isEmpty {
                 let mime = file.mime?.isEmpty == false ? file.mime! : mimeType(forURI: uri, fileName: displayName)
                 return ChatAttachment(name: displayName, mime: mime, uri: uri)
-            }
-            if let data = file.data, !data.isEmpty {
-                let mime = file.mime?.isEmpty == false ? file.mime! : "application/octet-stream"
-                return ChatAttachment(name: displayName, mime: mime, uri: "data:\(mime);base64,\(data)")
             }
             return nil
         }
