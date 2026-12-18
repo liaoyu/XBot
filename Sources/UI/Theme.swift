@@ -215,20 +215,33 @@ private final class PopoverChromeView: NSView {
         guard let window, !painting else { return }
         painting = true
         defer { painting = false }
+        // SwiftUI paints the body; AppKit paints the arrow. Keep both on the same
+        // appearance as the hosting view so Theme.bg and the arrow fill match.
+        window.appearance = NSApp.effectiveAppearance
         window.isOpaque = false
         window.backgroundColor = .clear
+        let fillColor = resolvedFillColor()
         for effect in visualEffects(in: window) {
-            solidify(effect)
+            solidify(effect, fillColor: fillColor)
         }
+    }
+
+    private func resolvedFillColor() -> CGColor {
+        var color = Theme.NS.bg.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            color = Theme.NS.bg.cgColor
+        }
+        return color
     }
 
     private func visualEffects(in window: NSWindow) -> [NSVisualEffectView] {
         var result: [NSVisualEffectView] = []
         var stack: [NSView] = []
-        if let content = window.contentView {
-            stack.append(content)
-            if let superview = content.superview {
-                stack.append(superview)
+        if var node = window.contentView {
+            stack.append(node)
+            while let parent = node.superview {
+                stack.append(parent)
+                node = parent
             }
         }
         var seen = Set<ObjectIdentifier>()
@@ -243,15 +256,16 @@ private final class PopoverChromeView: NSView {
         return result
     }
 
-    private func solidify(_ effect: NSVisualEffectView) {
+    private func solidify(_ effect: NSVisualEffectView, fillColor: CGColor) {
         stripVibrancy(effect)
+        effect.appearance = effectiveAppearance
         effect.material = .contentBackground
         effect.blendingMode = .withinWindow
         effect.state = .inactive
         effect.isEmphasized = false
         effect.wantsLayer = true
-        effect.layer?.backgroundColor = Theme.NS.bg.cgColor
-        installFill(in: effect)
+        effect.layer?.backgroundColor = fillColor
+        installFill(in: effect, fillColor: fillColor)
     }
 
     private func stripVibrancy(_ view: NSView) {
@@ -277,36 +291,59 @@ private final class PopoverChromeView: NSView {
         }
     }
 
-    private func installFill(in effect: NSVisualEffectView) {
+    private func installFill(in effect: NSVisualEffectView, fillColor: CGColor) {
         let fill = effect.subviews.first { $0.identifier == Self.fillID } ?? makeFill()
+        fill.appearance = effectiveAppearance
         fill.frame = effect.bounds
         fill.autoresizingMask = [.width, .height]
-        fill.layer?.backgroundColor = Theme.NS.bg.cgColor
+        fill.layer?.backgroundColor = fillColor
         syncMask(from: effect, onto: fill)
+        fill.needsDisplay = true
         if fill.superview !== effect {
             effect.addSubview(fill, positioned: .below, relativeTo: nil)
         }
     }
 
+    /// Stretch `maskImage` with AppKit cap insets so the popover arrow stays in the mask.
     private func syncMask(from effect: NSVisualEffectView, onto fill: NSView) {
         fill.wantsLayer = true
-        if let image = effect.maskImage, image.size.width > 0, image.size.height > 0 {
+        let scale = window?.backingScaleFactor ?? 2
+        if let image = effect.maskImage, image.size.width > 0, image.size.height > 0,
+           let stretched = stretchedMaskImage(image, to: fill.bounds.size, scale: scale) {
             let mask = CALayer()
-            mask.contents = image
+            mask.contents = stretched
             mask.frame = fill.bounds
-            let size = image.size
-            let insets = image.capInsets
-            mask.contentsCenter = CGRect(
-                x: insets.left / size.width,
-                y: insets.bottom / size.height,
-                width: max(0, 1 - (insets.left + insets.right) / size.width),
-                height: max(0, 1 - (insets.top + insets.bottom) / size.height)
-            )
-            mask.contentsScale = image.recommendedLayerContentsScale(window?.backingScaleFactor ?? 2)
+            mask.contentsScale = scale
             fill.layer?.mask = mask
-        } else if let existing = effect.layer?.mask {
-            fill.layer?.mask = existing
         }
+    }
+
+    private func stretchedMaskImage(_ image: NSImage, to size: CGSize, scale: CGFloat) -> CGImage? {
+        guard size.width > 0, size.height > 0, scale > 0 else { return nil }
+        let pixelsWide = max(1, Int((size.width * scale).rounded()))
+        let pixelsHigh = max(1, Int((size.height * scale).rounded()))
+        guard let ctx = CGContext(
+            data: nil,
+            width: pixelsWide,
+            height: pixelsHigh,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.scaleBy(x: scale, y: scale)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+        image.draw(
+            in: NSRect(origin: .zero, size: size),
+            from: .zero,
+            operation: .copy,
+            fraction: 1,
+            respectFlipped: false,
+            hints: nil
+        )
+        NSGraphicsContext.restoreGraphicsState()
+        return ctx.makeImage()
     }
 
     private func makeFill() -> NSView {
@@ -332,7 +369,16 @@ private final class PopoverFillView: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
     override func updateLayer() {
-        layer?.backgroundColor = Theme.NS.bg.cgColor
+        var color = Theme.NS.bg.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            color = Theme.NS.bg.cgColor
+        }
+        layer?.backgroundColor = color
     }
 }
