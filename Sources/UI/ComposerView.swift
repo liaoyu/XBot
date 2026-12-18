@@ -54,7 +54,8 @@ struct ComposerView: View {
                         }
                     }
                 }
-                .padding(.horizontal, 4)
+                .padding(.leading, 4)
+                .padding(.trailing, 34)
             }
 
             ComposerTextField(
@@ -76,29 +77,8 @@ struct ComposerView: View {
                     }
                 }
             )
-            .padding(.trailing, 30)
+            .padding(.trailing, 34)
             .frame(height: editing ? ComposerMetrics.textEditHeight : chatTextHeight)
-            .overlay(alignment: .topTrailing) {
-                Button {
-                    toggleEditing()
-                } label: {
-                    Image(systemName: editing
-                        ? "arrow.up.right.and.arrow.down.left"
-                        : "arrow.down.left.and.arrow.up.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(composerEnabled ? Theme.text : Theme.textMuted)
-                        .frame(width: 22, height: 22)
-                        .background(
-                            editing ? Theme.faint : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        )
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(!composerEnabled)
-                .tooltip(editing ? "收起（Esc）" : "展开编辑")
-                .accessibilityLabel(editing ? "收起编辑" : "展开编辑")
-            }
 
             HStack(alignment: .center, spacing: 6) {
                 Button {
@@ -160,6 +140,29 @@ struct ComposerView: View {
             )
             .stroke(dropping ? Theme.accent : Theme.hairline, lineWidth: dropping ? 1.5 : 1)
         )
+        .overlay(alignment: .topTrailing) {
+            Button {
+                toggleEditing()
+            } label: {
+                Image(systemName: editing
+                    ? "arrow.up.right.and.arrow.down.left"
+                    : "arrow.down.left.and.arrow.up.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(composerEnabled ? Theme.text : Theme.textMuted)
+                    .frame(width: 26, height: 26)
+                    .background(
+                        editing ? Theme.faint : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    )
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!composerEnabled)
+            .tooltip(editing ? "收起（Esc）" : "展开编辑")
+            .accessibilityLabel(editing ? "收起编辑" : "展开编辑")
+            .padding(.top, 6)
+            .padding(.trailing, 6)
+        }
         .padding(.horizontal, 28)
         .padding(.bottom, 18)
         .padding(.top, 8)
