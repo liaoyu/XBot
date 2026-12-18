@@ -330,13 +330,101 @@ enum ChatLogicTests {
         try expect(!resumed.showWorking)
     }
 
+    static func resumeSendingFoldsCurrentTurnIntoOneDraft() throws {
+        let items = [
+            ChatItem(id: "u1", kind: .user("分析原因")),
+            ChatItem(
+                id: "a1",
+                kind: .assistant(
+                    text: "先看知识库",
+                    tools: [
+                        ToolItem(id: "t1", name: "read", status: "completed"),
+                        ToolItem(id: "t2", name: "grep", status: "completed"),
+                    ],
+                    thinking: "",
+                    incomplete: false
+                )
+            ),
+            ChatItem(
+                id: "a2",
+                kind: .assistant(
+                    text: "",
+                    tools: [ToolItem(id: "t3", name: "bash", status: "running", detail: "log")],
+                    thinking: "",
+                    incomplete: true
+                )
+            ),
+        ]
+        let resumed = ChatLogic.resumeSending(from: items)
+        try expectEqual(resumed.messages.map(\.id), ["u1"])
+        try expectEqual(resumed.draftText, "先看知识库")
+        try expectEqual(resumed.draftTools.map(\.id), ["t1", "t2", "t3"])
+        try expect(!resumed.showWorking)
+
+        let visible = ChatLogic.visibleMessages(
+            from: BotChat(
+                messages: resumed.messages,
+                draftText: resumed.draftText,
+                draftTools: resumed.draftTools,
+                isSending: true,
+                showWorking: resumed.showWorking
+            )
+        )
+        try expectEqual(visible.map(\.id), ["u1", "draft"])
+        guard case .assistant(let text, let tools, _, let incomplete) = visible[1].kind else {
+            throw TestFailure(description: "expected single running draft")
+        }
+        try expectEqual(text, "先看知识库")
+        try expectEqual(tools.map(\.id), ["t1", "t2", "t3"])
+        try expect(incomplete)
+    }
+
+    static func resumeSendingFoldsCompletedTurnInsteadOfExtraWorking() throws {
+        let items = [
+            ChatItem(id: "u1", kind: .user("分析原因")),
+            ChatItem(
+                id: "a1",
+                kind: .assistant(
+                    text: "三次更正都成功了",
+                    tools: [
+                        ToolItem(id: "t1", name: "read", status: "completed"),
+                        ToolItem(id: "t2", name: "grep", status: "completed"),
+                    ],
+                    thinking: "",
+                    incomplete: false
+                )
+            ),
+        ]
+        let resumed = ChatLogic.resumeSending(from: items)
+        try expectEqual(resumed.messages.map(\.id), ["u1"])
+        try expectEqual(resumed.draftText, "三次更正都成功了")
+        try expectEqual(resumed.draftTools.map(\.id), ["t1", "t2"])
+        try expect(!resumed.showWorking)
+
+        let visible = ChatLogic.visibleMessages(
+            from: BotChat(
+                messages: resumed.messages,
+                draftText: resumed.draftText,
+                draftTools: resumed.draftTools,
+                isSending: true,
+                showWorking: resumed.showWorking
+            )
+        )
+        try expectEqual(visible.map(\.id), ["u1", "draft"])
+        guard case .assistant(let text, let tools, _, let incomplete) = visible[1].kind else {
+            throw TestFailure(description: "expected single running draft")
+        }
+        try expectEqual(text, "三次更正都成功了")
+        try expectEqual(tools.map(\.id), ["t1", "t2"])
+        try expect(incomplete)
+    }
+
     static func resumeSendingShowsWorkingWhenTurnStillOpen() throws {
         let items = [
             ChatItem(id: "u1", kind: .user("go")),
-            ChatItem(id: "a1", kind: .assistant(text: "done", tools: [], thinking: "", incomplete: false)),
         ]
         let resumed = ChatLogic.resumeSending(from: items)
-        try expectEqual(resumed.messages.map(\.id), ["u1", "a1"])
+        try expectEqual(resumed.messages.map(\.id), ["u1"])
         try expectEqual(resumed.draftText, "")
         try expect(resumed.draftTools.isEmpty)
         try expect(resumed.showWorking)

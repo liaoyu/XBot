@@ -191,15 +191,28 @@ public enum ChatLogic {
     }
 
     public static func resumeSending(from messages: [ChatItem]) -> ResumeState {
-        guard let last = messages.last, case .assistant(let text, let tools, _, _) = last.kind,
-              looksInFlight(messages) else {
-            return ResumeState(messages: messages, draftText: "", draftTools: [], showWorking: true)
+        let split = messages.lastIndex { item in
+            switch item.kind {
+            case .user, .compacted: return true
+            default: return false
+            }
+        }
+        let prefixCount = split.map { $0 + 1 } ?? 0
+        let trail = messages.dropFirst(prefixCount)
+        var tools: [ToolItem] = []
+        var lastText = ""
+        for item in trail {
+            guard case .assistant(let text, let itemTools, _, _) = item.kind else { continue }
+            tools.append(contentsOf: itemTools)
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                lastText = text
+            }
         }
         return ResumeState(
-            messages: Array(messages.dropLast()),
-            draftText: text,
+            messages: Array(messages.prefix(prefixCount)),
+            draftText: lastText,
             draftTools: tools,
-            showWorking: tools.isEmpty && text.isEmpty
+            showWorking: tools.isEmpty && lastText.isEmpty
         )
     }
 

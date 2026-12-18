@@ -23,6 +23,8 @@ let tests: [(String, () throws -> Void)] = [
     ("ChatLogic.collapseStopsAtCompactedDivider", ChatLogicTests.collapseStopsAtCompactedDivider),
     ("ChatLogic.looksInFlightWhenLastAssistantStillRunning", ChatLogicTests.looksInFlightWhenLastAssistantStillRunning),
     ("ChatLogic.resumeSendingMovesInFlightAssistantIntoDraft", ChatLogicTests.resumeSendingMovesInFlightAssistantIntoDraft),
+    ("ChatLogic.resumeSendingFoldsCurrentTurnIntoOneDraft", ChatLogicTests.resumeSendingFoldsCurrentTurnIntoOneDraft),
+    ("ChatLogic.resumeSendingFoldsCompletedTurnInsteadOfExtraWorking", ChatLogicTests.resumeSendingFoldsCompletedTurnInsteadOfExtraWorking),
     ("ChatLogic.resumeSendingShowsWorkingWhenTurnStillOpen", ChatLogicTests.resumeSendingShowsWorkingWhenTurnStillOpen),
     ("ChatLogic.executionFailedOnlyWhenEveryStepFailed", ChatLogicTests.executionFailedOnlyWhenEveryStepFailed),
     ("ChatLogic.previewTextFallsBackToAttachmentName", ChatLogicTests.previewTextFallsBackToAttachmentName),
