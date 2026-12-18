@@ -148,7 +148,7 @@ struct ComposerView: View {
                     ? "arrow.up.right.and.arrow.down.left"
                     : "arrow.down.left.and.arrow.up.right")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(composerEnabled ? Theme.text : Theme.textMuted)
+                    .foregroundStyle(composerEnabled ? Theme.text.opacity(0.72) : Theme.textMuted)
                     .frame(width: 26, height: 26)
                     .background(
                         editing ? Theme.faint : Color.clear,
