@@ -110,8 +110,8 @@ struct BotPicker: View {
             }
         }
         .padding(.horizontal, 12)
-        // Centers the 30pt buttons on the single-line composer (40pt tall, 18pt bottom inset).
-        .padding(.bottom, 23)
+        // Matches ComposerView's outer bottom inset so both rows sit on the same baseline.
+        .padding(.bottom, 18)
         .padding(.top, 8)
     }
 
