@@ -174,10 +174,7 @@ private struct MessageRow: View, Equatable {
         case .assistant(let text, let tools, let thinking, let incomplete):
             VStack(alignment: .leading, spacing: 10) {
                 if showWorking, text.isEmpty, tools.isEmpty, thinking.isEmpty {
-                    Text("思考中")
-                        .font(.system(.callout, design: .serif))
-                        .foregroundStyle(Theme.textMuted)
-                        .frame(minHeight: 24, alignment: .leading)
+                    WorkingHint()
                 }
                 if !tools.isEmpty || !thinking.isEmpty {
                     ExecutionBlock(tools: tools, thinking: thinking, running: incomplete)
@@ -233,6 +230,22 @@ private struct MessageRow: View, Equatable {
             }
         }
         return true
+    }
+}
+
+private struct WorkingHint: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 20, paused: reduceMotion)) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            Text("思考中")
+                .font(.system(.callout, design: .serif))
+                .foregroundStyle(Theme.textMuted)
+                .opacity(reduceMotion ? 1 : 0.45 + 0.55 * (0.5 + 0.5 * sin(t * .pi)))
+                .frame(minHeight: 24, alignment: .leading)
+        }
+        .accessibilityLabel("思考中")
     }
 }
 
