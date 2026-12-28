@@ -57,6 +57,22 @@ enum Theme {
             light: NSColor(white: 0, alpha: 0.052),
             dark: NSColor(srgbRed: 240 / 255, green: 240 / 255, blue: 240 / 255, alpha: 0.049)
         )
+        static let codeKeyword = dynamic(
+            light: NSColor(srgbRed: 0.72, green: 0.28, blue: 0.22, alpha: 1),
+            dark: NSColor(srgbRed: 130 / 255, green: 210 / 255, blue: 206 / 255, alpha: 1)
+        )
+        static let codeString = dynamic(
+            light: NSColor(srgbRed: 0.22, green: 0.48, blue: 0.34, alpha: 1),
+            dark: NSColor(srgbRed: 227 / 255, green: 148 / 255, blue: 220 / 255, alpha: 1)
+        )
+        static let codeNumber = dynamic(
+            light: NSColor(srgbRed: 0.62, green: 0.42, blue: 0.12, alpha: 1),
+            dark: NSColor(srgbRed: 235 / 255, green: 200 / 255, blue: 141 / 255, alpha: 1)
+        )
+        static let codeType = dynamic(
+            light: NSColor(srgbRed: 0.28, green: 0.42, blue: 0.64, alpha: 1),
+            dark: NSColor(srgbRed: 135 / 255, green: 195 / 255, blue: 255 / 255, alpha: 1)
+        )
 
         fileprivate static func dynamic(light: NSColor, dark: NSColor) -> NSColor {
             NSColor(name: nil) { appearance in
@@ -86,22 +102,10 @@ enum Theme {
     )
     static let faint = Color(nsColor: NS.faint)
     static let hairline = Color(nsColor: NS.hairline)
-    static let codeKeyword = dynamic(
-        light: NSColor(srgbRed: 0.72, green: 0.28, blue: 0.22, alpha: 1),
-        dark: NSColor(srgbRed: 130 / 255, green: 210 / 255, blue: 206 / 255, alpha: 1)
-    )
-    static let codeString = dynamic(
-        light: NSColor(srgbRed: 0.22, green: 0.48, blue: 0.34, alpha: 1),
-        dark: NSColor(srgbRed: 227 / 255, green: 148 / 255, blue: 220 / 255, alpha: 1)
-    )
-    static let codeNumber = dynamic(
-        light: NSColor(srgbRed: 0.62, green: 0.42, blue: 0.12, alpha: 1),
-        dark: NSColor(srgbRed: 235 / 255, green: 200 / 255, blue: 141 / 255, alpha: 1)
-    )
-    static let codeType = dynamic(
-        light: NSColor(srgbRed: 0.28, green: 0.42, blue: 0.64, alpha: 1),
-        dark: NSColor(srgbRed: 135 / 255, green: 195 / 255, blue: 255 / 255, alpha: 1)
-    )
+    static let codeKeyword = Color(nsColor: NS.codeKeyword)
+    static let codeString = Color(nsColor: NS.codeString)
+    static let codeNumber = Color(nsColor: NS.codeNumber)
+    static let codeType = Color(nsColor: NS.codeType)
     static let rail = dynamic(
         light: NSColor(srgbRed: 228 / 255, green: 222 / 255, blue: 208 / 255, alpha: 1),
         dark: NSColor(srgbRed: 20 / 255, green: 20 / 255, blue: 20 / 255, alpha: 1)

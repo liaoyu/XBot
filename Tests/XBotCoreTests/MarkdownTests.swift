@@ -1,3 +1,4 @@
+import Foundation
 import XBotCore
 
 enum MarkdownTests {
@@ -99,6 +100,38 @@ enum MarkdownTests {
 
         let joined = CodeHighlight.tokens(language: "swift", source: "let n = 1").map(\.text).joined()
         try expectEqual(joined, "let n = 1")
+    }
+
+    static func highlightReconstructsSourceAndMergesPunctuation() throws {
+        let source = "print(\"你好\");Copy({id})"
+        let tokens = CodeHighlight.tokens(language: "js", source: source)
+        try expectEqual(tokens.map(\.text).joined(), source)
+        try expect(tokens.contains { $0.text == "Copy" && $0.kind == .type })
+        try expect(tokens.contains { $0.text == "\"你好\"" && $0.kind == .string })
+        try expectEqual(tokens.filter { $0.kind == .punct }.map(\.text), ["(", ");", "({", "})"])
+    }
+
+    static func highlightKeepsPythonTripleQuotesAndLineComments() throws {
+        let source = "x = \"\"\"a\"\"\"\n# note\ny = '''b'''"
+        let tokens = CodeHighlight.tokens(language: "python", source: source)
+        try expectEqual(tokens.map(\.text).joined(), source)
+        try expect(tokens.contains { $0.text == "\"\"\"a\"\"\"" && $0.kind == .string })
+        try expect(tokens.contains { $0.text == "'''b'''" && $0.kind == .string })
+        try expect(tokens.contains { $0.text == "# note" && $0.kind == .comment })
+    }
+
+    static func highlightLargeSourceStaysFastAndComplete() throws {
+        let snippet = "const Copy = (id) => { return 'x' + id; } // hi\n"
+        let source = String(repeating: snippet, count: 4_000)
+        try expect(source.utf8.count > CodeHighlight.maxHighlightedUTF8Bytes)
+        let started = Date()
+        let tokens = CodeHighlight.tokens(language: "js", source: source)
+        let elapsed = Date().timeIntervalSince(started)
+        try expect(elapsed < 0.25, "highlight took \(elapsed)s")
+        try expectEqual(tokens.map(\.text).joined(), source)
+        try expect(tokens.contains { $0.text == "const" && $0.kind == .keyword })
+        try expect(tokens.last?.kind == .plain)
+        try expect((tokens.last?.text.utf8.count ?? 0) > 1_000)
     }
 
     static func numericTableValueKeepsCountsAndRejectsLongIDs() throws {

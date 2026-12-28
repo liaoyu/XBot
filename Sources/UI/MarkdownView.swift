@@ -76,26 +76,36 @@ struct MarkdownView: View, Equatable {
 
     fileprivate static func highlighted(language: String, text: String) -> AttributedString {
         let source = text.isEmpty ? " " : text
-        var result = AttributedString()
-        let font = Font.system(size: 14, design: .monospaced)
-        for token in CodeHighlight.tokens(language: language, source: source) {
-            var piece = AttributedString(token.text)
-            piece.font = font
-            piece.foregroundColor = color(for: token.kind)
-            result += piece
+        let font = NSFont.monospacedSystemFont(ofSize: 14, weight: .regular)
+        let tokens = CodeHighlight.tokens(language: language, source: source)
+        if tokens.count <= 1 {
+            let ns = NSAttributedString(string: source, attributes: [
+                .font: font,
+                .foregroundColor: Theme.NS.text
+            ])
+            return AttributedString(ns)
         }
-        return result
+        let result = NSMutableAttributedString()
+        result.beginEditing()
+        for token in tokens {
+            result.append(NSAttributedString(string: token.text, attributes: [
+                .font: font,
+                .foregroundColor: color(for: token.kind)
+            ]))
+        }
+        result.endEditing()
+        return AttributedString(result)
     }
 
-    fileprivate static func color(for kind: CodeToken.Kind) -> Color {
+    fileprivate static func color(for kind: CodeToken.Kind) -> NSColor {
         switch kind {
-        case .plain: return Theme.text
-        case .keyword: return Theme.codeKeyword
-        case .string: return Theme.codeString
-        case .comment: return Theme.textMuted
-        case .number: return Theme.codeNumber
-        case .type: return Theme.codeType
-        case .punct: return Theme.textMuted
+        case .plain: return Theme.NS.text
+        case .keyword: return Theme.NS.codeKeyword
+        case .string: return Theme.NS.codeString
+        case .comment: return Theme.NS.textMuted
+        case .number: return Theme.NS.codeNumber
+        case .type: return Theme.NS.codeType
+        case .punct: return Theme.NS.textMuted
         }
     }
 }

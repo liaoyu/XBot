@@ -21,6 +21,9 @@ public struct CodeToken: Equatable {
 }
 
 public enum CodeHighlight {
+    /// Layout runs highlighting on the main thread. Past this budget the rest stays plain.
+    public static let maxHighlightedUTF8Bytes = 48_000
+
     public static func tokens(language: String, source: String) -> [CodeToken] {
         guard !source.isEmpty else { return [] }
         return Lexer(language: normalize(language), source: source).tokens()
@@ -46,225 +49,303 @@ public enum CodeHighlight {
 
 private struct Lexer {
     let language: String
-    let source: String
+    let bytes: [UInt8]
     private let keywords: Set<String>
-    private let lineComment: String?
-    private let blockComment: (String, String)?
+    private let lineComment: [UInt8]?
+    private let blockOpen: [UInt8]?
+    private let blockClose: [UInt8]?
     private let hashComment: Bool
     private let sqlComment: Bool
     private let capitalizeTypes: Bool
+    private let pythonQuotes: Bool
 
     init(language: String, source: String) {
         self.language = language
-        self.source = source
+        self.bytes = Array(source.utf8)
         self.keywords = Self.keywords(for: language)
         switch language {
         case "python", "shell", "yaml", "ruby":
             lineComment = nil
-            blockComment = language == "python" ? ("\"\"\"", "\"\"\"") : nil
+            blockOpen = language == "python" ? Array("\"\"\"".utf8) : nil
+            blockClose = blockOpen
             hashComment = true
             sqlComment = false
             capitalizeTypes = false
+            pythonQuotes = language == "python"
         case "sql":
             lineComment = nil
-            blockComment = ("/*", "*/")
+            blockOpen = Array("/*".utf8)
+            blockClose = Array("*/".utf8)
             hashComment = false
             sqlComment = true
             capitalizeTypes = false
+            pythonQuotes = false
         case "html", "xml":
             lineComment = nil
-            blockComment = ("<!--", "-->")
+            blockOpen = Array("<!--".utf8)
+            blockClose = Array("-->".utf8)
             hashComment = false
             sqlComment = false
             capitalizeTypes = false
+            pythonQuotes = false
         case "css":
             lineComment = nil
-            blockComment = ("/*", "*/")
+            blockOpen = Array("/*".utf8)
+            blockClose = Array("*/".utf8)
             hashComment = false
             sqlComment = false
             capitalizeTypes = false
+            pythonQuotes = false
         default:
-            lineComment = "//"
-            blockComment = ("/*", "*/")
+            lineComment = Array("//".utf8)
+            blockOpen = Array("/*".utf8)
+            blockClose = Array("*/".utf8)
             hashComment = false
             sqlComment = false
             capitalizeTypes = ["swift", "ts", "js", "go", "kotlin", "java", "cpp", "c", "objc", "rust"].contains(language)
+            pythonQuotes = false
         }
     }
 
     func tokens() -> [CodeToken] {
+        let end = highlightEnd()
         var out: [CodeToken] = []
-        var i = source.startIndex
-        while i < source.endIndex {
-            let ch = source[i]
-            if ch.isNewline || ch.isWhitespace {
-                let start = i
-                i = source.index(after: i)
-                while i < source.endIndex, source[i].isWhitespace || source[i].isNewline {
-                    i = source.index(after: i)
-                }
-                out.append(CodeToken(text: String(source[start..<i]), kind: .plain))
-                continue
+        out.reserveCapacity(min(max(end / 4, 8), 8_192))
+        var i = 0
+        var runStart = 0
+        var runEnd = 0
+        var runKind: CodeToken.Kind?
+
+        func emit(_ start: Int, _ stop: Int, _ kind: CodeToken.Kind) {
+            guard start < stop else { return }
+            if runKind == kind, runEnd == start {
+                runEnd = stop
+                return
             }
-            if let token = consumeComment(from: &i) {
-                out.append(token)
-                continue
+            if let current = runKind, runStart < runEnd {
+                out.append(CodeToken(text: decode(runStart, runEnd), kind: current))
             }
-            if let token = consumeString(from: &i) {
-                out.append(token)
-                continue
-            }
-            if ch.isNumber || (ch == "." && peek(after: i)?.isNumber == true) {
-                out.append(consumeNumber(from: &i))
-                continue
-            }
-            if isIdentStart(ch) {
-                out.append(consumeIdent(from: &i))
-                continue
-            }
-            out.append(CodeToken(text: String(ch), kind: .punct))
-            i = source.index(after: i)
+            runStart = start
+            runEnd = stop
+            runKind = kind
         }
-        return mergePlain(out)
+
+        func finish() {
+            if let current = runKind, runStart < runEnd {
+                out.append(CodeToken(text: decode(runStart, runEnd), kind: current))
+            }
+        }
+
+        while i < end {
+            let b = bytes[i]
+            if isASCIIWhitespace(b) {
+                let start = i
+                i += 1
+                while i < end, isASCIIWhitespace(bytes[i]) { i += 1 }
+                emit(start, i, .plain)
+                continue
+            }
+            if let token = consumeComment(from: &i, end: end) {
+                emit(token.start, token.end, token.kind)
+                continue
+            }
+            if let token = consumeString(from: &i, end: end) {
+                emit(token.start, token.end, token.kind)
+                continue
+            }
+            if isASCIIDigit(b) || (b == 0x2E && i + 1 < end && isASCIIDigit(bytes[i + 1])) {
+                let start = i
+                consumeNumber(from: &i, end: end)
+                emit(start, i, .number)
+                continue
+            }
+            if isIdentStart(b) {
+                let start = i
+                i += utf8Length(at: i, end: end)
+                while i < end, isIdentContinue(bytes[i]) {
+                    i += utf8Length(at: i, end: end)
+                }
+                let word = decode(start, i)
+                if keywords.contains(word) {
+                    emit(start, i, .keyword)
+                } else if capitalizeTypes, word.first?.isUppercase == true {
+                    emit(start, i, .type)
+                } else {
+                    emit(start, i, .plain)
+                }
+                continue
+            }
+            let start = i
+            i += utf8Length(at: i, end: end)
+            emit(start, i, .punct)
+        }
+        if end < bytes.count {
+            emit(end, bytes.count, .plain)
+        }
+        finish()
+        return out
     }
 
-    private func consumeComment(from i: inout String.Index) -> CodeToken? {
-        if let marker = lineComment, hasPrefix(marker, at: i) {
-            return consume(untilNewlineFrom: &i, kind: .comment)
+    private func highlightEnd() -> Int {
+        let limit = min(bytes.count, CodeHighlight.maxHighlightedUTF8Bytes)
+        guard limit < bytes.count else { return bytes.count }
+        var end = limit
+        while end > 0, bytes[end] & 0xC0 == 0x80 {
+            end -= 1
         }
-        if hashComment, source[i] == "#" {
-            return consume(untilNewlineFrom: &i, kind: .comment)
-        }
-        if sqlComment, hasPrefix("--", at: i) {
-            return consume(untilNewlineFrom: &i, kind: .comment)
-        }
-        if let block = blockComment, hasPrefix(block.0, at: i) {
+        return end
+    }
+
+    private func consumeComment(from i: inout Int, end: Int) -> (start: Int, end: Int, kind: CodeToken.Kind)? {
+        if let marker = lineComment, hasPrefix(marker, at: i, end: end) {
             let start = i
-            i = source.index(i, offsetBy: block.0.count, limitedBy: source.endIndex) ?? source.endIndex
-            if language == "python", block.0 == "\"\"\"" {
-                return consumeDelimited(from: start, closer: "\"\"\"", i: &i, kind: .string)
-            }
-            return consumeDelimited(from: start, closer: block.1, i: &i, kind: .comment)
+            consumeUntilNewline(from: &i, end: end)
+            return (start, i, .comment)
+        }
+        if hashComment, bytes[i] == 0x23 {
+            let start = i
+            consumeUntilNewline(from: &i, end: end)
+            return (start, i, .comment)
+        }
+        if sqlComment, hasPrefix(Self.dashDash, at: i, end: end) {
+            let start = i
+            consumeUntilNewline(from: &i, end: end)
+            return (start, i, .comment)
+        }
+        if let open = blockOpen, let close = blockClose, hasPrefix(open, at: i, end: end) {
+            let start = i
+            i += open.count
+            let kind: CodeToken.Kind = pythonQuotes && open == Self.tripleQuote ? .string : .comment
+            consumeDelimited(closer: close, from: &i, end: end)
+            return (start, i, kind)
         }
         return nil
     }
 
-    private func consumeString(from i: inout String.Index) -> CodeToken? {
-        let ch = source[i]
-        if ch == "\"" || ch == "'" || ch == "`" {
-            if language == "python", hasPrefix("\"\"\"", at: i) || hasPrefix("'''", at: i) {
-                let quote = hasPrefix("\"\"\"", at: i) ? "\"\"\"" : "'''"
+    private func consumeString(from i: inout Int, end: Int) -> (start: Int, end: Int, kind: CodeToken.Kind)? {
+        let quote = bytes[i]
+        guard quote == 0x22 || quote == 0x27 || quote == 0x60 else { return nil }
+        if pythonQuotes {
+            if hasPrefix(Self.tripleQuote, at: i, end: end) {
                 let start = i
-                i = source.index(i, offsetBy: quote.count, limitedBy: source.endIndex) ?? source.endIndex
-                return consumeDelimited(from: start, closer: quote, i: &i, kind: .string)
+                i += 3
+                consumeDelimited(closer: Self.tripleQuote, from: &i, end: end)
+                return (start, i, .string)
             }
-            let start = i
-            i = source.index(after: i)
-            while i < source.endIndex {
-                let current = source[i]
-                if current == "\\" {
-                    i = source.index(after: i)
-                    if i < source.endIndex { i = source.index(after: i) }
-                    continue
-                }
-                if current == ch {
-                    i = source.index(after: i)
-                    break
-                }
-                if current.isNewline, ch != "`" { break }
-                i = source.index(after: i)
+            if hasPrefix(Self.tripleSingle, at: i, end: end) {
+                let start = i
+                i += 3
+                consumeDelimited(closer: Self.tripleSingle, from: &i, end: end)
+                return (start, i, .string)
             }
-            return CodeToken(text: String(source[start..<i]), kind: .string)
         }
-        return nil
-    }
-
-    private func consumeNumber(from i: inout String.Index) -> CodeToken {
         let start = i
-        if source[i] == "0", let next = peek(after: i), "xXbBoO".contains(next) {
-            i = source.index(after: i)
-            i = source.index(after: i)
+        i += 1
+        while i < end {
+            let current = bytes[i]
+            if current == 0x5C {
+                i += 1
+                if i < end { i += utf8Length(at: i, end: end) }
+                continue
+            }
+            if current == quote {
+                i += 1
+                break
+            }
+            if quote != 0x60, current == 0x0A || current == 0x0D { break }
+            i += utf8Length(at: i, end: end)
         }
-        while i < source.endIndex {
-            let ch = source[i]
-            if ch.isHexDigit || ch == "." || ch == "_" || ch == "e" || ch == "E" || ch == "+" || ch == "-" {
-                if (ch == "+" || ch == "-"), let prev = peek(before: i), prev != "e", prev != "E" { break }
-                i = source.index(after: i)
+        return (start, i, .string)
+    }
+
+    private func consumeNumber(from i: inout Int, end: Int) {
+        if bytes[i] == 0x30, i + 1 < end, isRadixPrefix(bytes[i + 1]) {
+            i += 2
+        }
+        while i < end {
+            let b = bytes[i]
+            if isASCIIHexDigit(b) || b == 0x2E || b == 0x5F || b == 0x65 || b == 0x45 {
+                i += 1
+                continue
+            }
+            if b == 0x2B || b == 0x2D {
+                guard i > 0, bytes[i - 1] == 0x65 || bytes[i - 1] == 0x45 else { break }
+                i += 1
                 continue
             }
             break
         }
-        return CodeToken(text: String(source[start..<i]), kind: .number)
     }
 
-    private func consumeIdent(from i: inout String.Index) -> CodeToken {
-        let start = i
-        i = source.index(after: i)
-        while i < source.endIndex, isIdent(source[i]) {
-            i = source.index(after: i)
+    private func consumeUntilNewline(from i: inout Int, end: Int) {
+        while i < end, bytes[i] != 0x0A, bytes[i] != 0x0D {
+            i += utf8Length(at: i, end: end)
         }
-        let word = String(source[start..<i])
-        if keywords.contains(word) {
-            return CodeToken(text: word, kind: .keyword)
+    }
+
+    private func consumeDelimited(closer: [UInt8], from i: inout Int, end: Int) {
+        while i < end, !hasPrefix(closer, at: i, end: end) {
+            i += utf8Length(at: i, end: end)
         }
-        if capitalizeTypes, word.first?.isUppercase == true {
-            return CodeToken(text: word, kind: .type)
+        if hasPrefix(closer, at: i, end: end) {
+            i += closer.count
         }
-        return CodeToken(text: word, kind: .plain)
     }
 
-    private func consume(untilNewlineFrom i: inout String.Index, kind: CodeToken.Kind) -> CodeToken {
-        let start = i
-        while i < source.endIndex, !source[i].isNewline {
-            i = source.index(after: i)
+    private func hasPrefix(_ marker: [UInt8], at index: Int, end: Int) -> Bool {
+        guard index + marker.count <= end else { return false }
+        for offset in marker.indices {
+            if bytes[index + offset] != marker[offset] { return false }
         }
-        return CodeToken(text: String(source[start..<i]), kind: kind)
+        return true
     }
 
-    private func consumeDelimited(from start: String.Index, closer: String, i: inout String.Index, kind: CodeToken.Kind) -> CodeToken {
-        while i < source.endIndex, !hasPrefix(closer, at: i) {
-            i = source.index(after: i)
-        }
-        if hasPrefix(closer, at: i) {
-            i = source.index(i, offsetBy: closer.count, limitedBy: source.endIndex) ?? source.endIndex
-        }
-        return CodeToken(text: String(source[start..<i]), kind: kind)
+    private func utf8Length(at index: Int, end: Int) -> Int {
+        let b = bytes[index]
+        let need: Int
+        if b < 0x80 { need = 1 }
+        else if b & 0xE0 == 0xC0 { need = 2 }
+        else if b & 0xF0 == 0xE0 { need = 3 }
+        else if b & 0xF8 == 0xF0 { need = 4 }
+        else { need = 1 }
+        return min(need, end - index)
     }
 
-    private func hasPrefix(_ value: String, at index: String.Index) -> Bool {
-        source[index...].hasPrefix(value)
+    private func decode(_ start: Int, _ end: Int) -> String {
+        String(decoding: bytes[start..<end], as: UTF8.self)
     }
 
-    private func peek(after index: String.Index) -> Character? {
-        let next = source.index(after: index)
-        return next < source.endIndex ? source[next] : nil
+    private func isIdentStart(_ b: UInt8) -> Bool {
+        isASCIILetter(b) || b == 0x5F || b == 0x24 || b >= 0x80
     }
 
-    private func peek(before index: String.Index) -> Character? {
-        guard index > source.startIndex else { return nil }
-        return source[source.index(before: index)]
+    private func isIdentContinue(_ b: UInt8) -> Bool {
+        isASCIILetter(b) || isASCIIDigit(b) || b == 0x5F || b == 0x24 || b >= 0x80
     }
 
-    private func isIdentStart(_ ch: Character) -> Bool {
-        ch.isLetter || ch == "_" || ch == "$"
+    private func isASCIIWhitespace(_ b: UInt8) -> Bool {
+        b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x0B || b == 0x0C
     }
 
-    private func isIdent(_ ch: Character) -> Bool {
-        ch.isLetter || ch.isNumber || ch == "_" || ch == "$"
+    private func isASCIILetter(_ b: UInt8) -> Bool {
+        (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A)
     }
 
-    private func mergePlain(_ tokens: [CodeToken]) -> [CodeToken] {
-        guard !tokens.isEmpty else { return tokens }
-        var merged: [CodeToken] = []
-        for token in tokens {
-            if token.kind == .plain, let last = merged.last, last.kind == .plain {
-                merged[merged.count - 1].text += token.text
-            } else {
-                merged.append(token)
-            }
-        }
-        return merged
+    private func isASCIIDigit(_ b: UInt8) -> Bool {
+        b >= 0x30 && b <= 0x39
     }
+
+    private func isASCIIHexDigit(_ b: UInt8) -> Bool {
+        isASCIIDigit(b) || (b >= 0x41 && b <= 0x46) || (b >= 0x61 && b <= 0x66)
+    }
+
+    private func isRadixPrefix(_ b: UInt8) -> Bool {
+        b == 0x78 || b == 0x58 || b == 0x62 || b == 0x42 || b == 0x6F || b == 0x4F
+    }
+
+    private static let dashDash: [UInt8] = [0x2D, 0x2D]
+    private static let tripleQuote: [UInt8] = [0x22, 0x22, 0x22]
+    private static let tripleSingle: [UInt8] = [0x27, 0x27, 0x27]
 
     private static func keywords(for language: String) -> Set<String> {
         switch language {
