@@ -526,59 +526,32 @@ final class AppStore: ObservableObject {
         guard let botID = selectedBotID, let client else { return }
         let sessions = currentChat.sessions
         guard !sessions.isEmpty else { return }
+        errorMessage = nil
         if currentChat.isSending, let sid = currentChat.sendingSessionID {
             try? await client.interrupt(sessionID: sid)
             workingTasks[botID]?.cancel()
         }
-        var removed: Set<String> = []
+        await startNewConversation()
         var firstError: String?
         for session in sessions {
             do {
                 try await client.deleteSession(sessionID: session.id)
                 forgetSession(session.id, botID: botID)
-                removed.insert(session.id)
             } catch {
                 if firstError == nil {
                     firstError = error.localizedDescription
                 }
             }
         }
-        var remaining: [OCSession] = []
         mutateChat(botID: botID) { chat in
-            chat.sessions.removeAll { removed.contains($0.id) }
-            remaining = chat.sessions
-            let currentGone = chat.sessionID.map(removed.contains) == true
-            if remaining.isEmpty {
-                chat.sessionID = nil
-                chat.messages = []
-                chat.draftText = ""
-                chat.draftTools = []
-                chat.isSending = false
-                chat.showWorking = false
-                chat.sendingSessionID = nil
-                chat.pendingForm = nil
-            } else if currentGone {
-                chat.sessionID = remaining.first?.id
-                chat.messages = []
-                chat.draftText = ""
-                chat.draftTools = []
-                chat.isSending = false
-                chat.showWorking = false
-                chat.sendingSessionID = nil
-                chat.pendingForm = nil
+            chat.sessions.removeAll { session in
+                sessions.contains { $0.id == session.id }
             }
         }
         if let firstError {
             errorMessage = firstError
         }
-        if remaining.isEmpty {
-            setPreview("", for: botID)
-            await startNewConversation()
-        } else if let next = remaining.first {
-            selectSession(next)
-        } else {
-            updatePreview(for: botID)
-        }
+        updatePreview(for: botID)
     }
 
     func refreshPreviews(applyDefaultSelection: Bool = false) async {
@@ -884,7 +857,9 @@ final class AppStore: ObservableObject {
                 guard chat.sessionID == sessionID else { return }
                 chat.isLoadingHistory = false
             }
-            if selectedBotID == botID {
+            if chats[botID]?.sessionID == sessionID,
+               selectedBotID == botID,
+               (error as? OpenCodeError)?.isNotFound != true {
                 errorMessage = error.localizedDescription
             }
         }
@@ -1459,7 +1434,9 @@ final class AppStore: ObservableObject {
         if remaining.isEmpty {
             setPreview("", for: botID)
         }
-        if wasCurrent, let next = remaining.first {
+        if wantsBlankConversation(botID) {
+            updatePreview(for: botID)
+        } else if wasCurrent, let next = remaining.first {
             selectSession(next)
         } else if remaining.isEmpty, wasCurrent, selectedBotID == botID {
             Task { await startNewConversation() }
