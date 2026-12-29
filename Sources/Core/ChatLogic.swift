@@ -14,6 +14,9 @@ public struct BotChat: Equatable {
     public var sendingSessionID: String?
     public var pendingForm: OCForm?
     public var prefersNewConversation = false
+    public var promptHistory: [String] = []
+    public var promptHistoryKey: String?
+    public var promptRecall = PromptRecall()
 
     public init(
         sessions: [OCSession] = [],
@@ -28,7 +31,10 @@ public struct BotChat: Equatable {
         draftAttachments: [ChatAttachment] = [],
         sendingSessionID: String? = nil,
         pendingForm: OCForm? = nil,
-        prefersNewConversation: Bool = false
+        prefersNewConversation: Bool = false,
+        promptHistory: [String] = [],
+        promptHistoryKey: String? = nil,
+        promptRecall: PromptRecall = PromptRecall()
     ) {
         self.sessions = sessions
         self.sessionID = sessionID
@@ -43,6 +49,9 @@ public struct BotChat: Equatable {
         self.sendingSessionID = sendingSessionID
         self.pendingForm = pendingForm
         self.prefersNewConversation = prefersNewConversation
+        self.promptHistory = promptHistory
+        self.promptHistoryKey = promptHistoryKey
+        self.promptRecall = promptRecall
     }
 }
 
@@ -86,7 +95,8 @@ public enum ChatLogic {
                             ChatItem(
                                 id: item.id,
                                 kind: .assistant(text: text, tools: [], thinking: "", incomplete: false),
-                                attachments: item.attachments
+                                attachments: item.attachments,
+                                sentAt: item.sentAt
                             )
                         )
                     }
@@ -114,7 +124,8 @@ public enum ChatLogic {
                             tools: tools,
                             thinking: thinking,
                             incomplete: incomplete && answers.isEmpty
-                        )
+                        ),
+                        sentAt: pending.first(where: { $0.sentAt != nil })?.sentAt
                     )
                 )
             }
@@ -495,12 +506,39 @@ public enum ChatLogic {
         hasher.combine(tool.output.utf8.count)
     }
 
+    public static func eventDirectory(from data: [String: Any]) -> String? {
+        if let value = stringPath(data["directory"]), !value.isEmpty { return value }
+        if let nested = data["location"] as? [String: Any],
+           let value = stringPath(nested["directory"]), !value.isEmpty {
+            return value
+        }
+        if let nested = data["session"] as? [String: Any] {
+            if let value = stringPath(nested["directory"]), !value.isEmpty { return value }
+            if let location = nested["location"] as? [String: Any],
+               let value = stringPath(location["directory"]), !value.isEmpty {
+                return value
+            }
+        }
+        if let nested = data["info"] as? [String: Any] {
+            if let value = stringPath(nested["directory"]), !value.isEmpty { return value }
+            if let location = nested["location"] as? [String: Any],
+               let value = stringPath(location["directory"]), !value.isEmpty {
+                return value
+            }
+        }
+        return nil
+    }
+
     public static func eventSessionTitle(from data: [String: Any]) -> String? {
         let raw = (data["title"] as? String)
             ?? (data["session"] as? [String: Any]).flatMap { $0["title"] as? String }
             ?? (data["info"] as? [String: Any]).flatMap { $0["title"] as? String }
         let title = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return title.isEmpty ? nil : title
+    }
+
+    private static func stringPath(_ value: Any?) -> String? {
+        (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     public static func renaming(_ sessions: [OCSession], id: String, title: String) -> [OCSession] {
@@ -541,6 +579,30 @@ public enum ChatLogic {
             return formatted(date, format: "M月d日", calendar: calendar)
         }
         return formatted(date, format: "yyyy/M/d", calendar: calendar)
+    }
+
+    /// Hover timestamp next to the copy button: keep the clock, add the date when needed.
+    public static func messageTimeLabel(
+        _ date: Date,
+        now: Date = Date(),
+        calendar: Calendar = ChatLogic.recentTimeCalendar
+    ) -> String {
+        var calendar = calendar
+        if calendar.locale?.identifier != "zh_CN" {
+            calendar.locale = Locale(identifier: "zh_CN")
+        }
+        let clock = formatted(date, format: "HH:mm", calendar: calendar)
+        if calendar.isDate(date, inSameDayAs: now) {
+            return clock
+        }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+           calendar.isDate(date, inSameDayAs: yesterday) {
+            return "昨天 \(clock)"
+        }
+        if calendar.component(.year, from: date) == calendar.component(.year, from: now) {
+            return "\(formatted(date, format: "M月d日", calendar: calendar)) \(clock)"
+        }
+        return "\(formatted(date, format: "yyyy/M/d", calendar: calendar)) \(clock)"
     }
 
     public static var recentTimeCalendar: Calendar {

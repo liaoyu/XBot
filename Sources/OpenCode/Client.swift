@@ -178,6 +178,51 @@ actor OpenCodeClient {
         try await sendEmpty("api/session/\(sessionID)/form/\(formID)", method: "DELETE")
     }
 
+    func listAutomations(directory: String) async throws -> [OCAutomation] {
+        let data = try await rawGet("api/experimental/automation", query: ["directory": directory])
+        return AutomationLogic.automations(fromJSON: data)
+    }
+
+    func createAutomation(_ body: [String: Any]) async throws -> OCAutomation {
+        let data = try await rawSend("api/experimental/automation", method: "POST", body: body)
+        let root = JSONValue.object(data) ?? [:]
+        let raw = (root["data"] as? [String: Any]) ?? root
+        guard let automation = AutomationLogic.automation(from: raw) else {
+            throw OpenCodeError(message: "无法解析定时任务")
+        }
+        return automation
+    }
+
+    func pauseAutomation(id: String) async throws {
+        try await postEmpty("api/experimental/automation/\(id)/pause")
+    }
+
+    func resumeAutomation(id: String) async throws {
+        try await postEmpty("api/experimental/automation/\(id)/resume")
+    }
+
+    func runAutomation(id: String) async throws {
+        try await postEmpty("api/experimental/automation/\(id)/run")
+    }
+
+    func updateAutomation(id: String, _ body: [String: Any]) async throws -> OCAutomation {
+        let data = try await rawSend("api/experimental/automation/\(id)", method: "PATCH", body: body)
+        let root = JSONValue.object(data) ?? [:]
+        let raw = (root["data"] as? [String: Any]) ?? root
+        guard let automation = AutomationLogic.automation(from: raw) else {
+            throw OpenCodeError(message: "无法解析定时任务")
+        }
+        return automation
+    }
+
+    func deleteAutomation(id: String) async throws {
+        do {
+            try await sendEmpty("api/experimental/automation/\(id)", method: "DELETE")
+        } catch let error as OpenCodeError where error.isNotFound {
+            return
+        }
+    }
+
     private func makeURL(_ path: String, query: [String: String] = [:]) throws -> URL {
         var components = URLComponents(url: endpoint.url.appending(path: path), resolvingAgainstBaseURL: false)!
         if !query.isEmpty {
@@ -200,8 +245,7 @@ actor OpenCodeClient {
         request.setValue(endpoint.basicAuthHeader, forHTTPHeaderField: "Authorization")
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, (200 ..< 300).contains(http.statusCode) else {
-            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-            throw OpenCodeError(message: "OpenCode HTTP \(code)", statusCode: code)
+            throw Self.httpError(from: data, response: response)
         }
         return data
     }
@@ -219,6 +263,21 @@ actor OpenCodeClient {
         try await sendEmpty(path, method: "POST", body: body)
     }
 
+    private func rawSend(_ path: String, method: String, body: [String: Any]? = nil) async throws -> Data {
+        var request = URLRequest(url: try makeURL(path))
+        request.httpMethod = method
+        request.setValue(endpoint.basicAuthHeader, forHTTPHeaderField: "Authorization")
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
+        }
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200 ..< 300).contains(http.statusCode) else {
+            throw Self.httpError(from: data, response: response)
+        }
+        return data
+    }
+
     private func sendEmpty(_ path: String, method: String, body: [String: Any]? = nil) async throws {
         var request = URLRequest(url: try makeURL(path))
         request.httpMethod = method
@@ -227,10 +286,9 @@ actor OpenCodeClient {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
         }
-        let (_, response) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, (200 ..< 300).contains(http.statusCode) else {
-            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-            throw OpenCodeError(message: "OpenCode HTTP \(code)", statusCode: code)
+            throw Self.httpError(from: data, response: response)
         }
     }
 
@@ -240,13 +298,27 @@ actor OpenCodeClient {
             throw OpenCodeError(message: "无响应")
         }
         guard (200 ..< 300).contains(http.statusCode) else {
-            let text = String(data: data, encoding: .utf8) ?? ""
-            throw OpenCodeError(message: "OpenCode HTTP \(http.statusCode) \(text.prefix(160))", statusCode: http.statusCode)
+            throw Self.httpError(from: data, response: response)
         }
         do {
             return try JSONDecoder().decode(T.self, from: data)
         } catch {
             throw OpenCodeError(message: "无法解析 OpenCode 响应")
         }
+    }
+
+    private static func httpError(from data: Data, response: URLResponse) -> OpenCodeError {
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if let object = JSONValue.object(data),
+           let message = JSONValue.string(object, "message")?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !message.isEmpty {
+            return OpenCodeError(message: message, statusCode: code)
+        }
+        let text = String(data: data, encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !text.isEmpty {
+            return OpenCodeError(message: "OpenCode HTTP \(code) \(text.prefix(160))", statusCode: code)
+        }
+        return OpenCodeError(message: "OpenCode HTTP \(code)", statusCode: code)
     }
 }

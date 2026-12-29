@@ -1,4 +1,5 @@
 import Foundation
+import XBotCore
 
 struct Bot: Identifiable, Equatable {
     var id: UUID
@@ -29,6 +30,10 @@ struct Bot: Identifiable, Equatable {
 
     var sessionsURL: URL {
         directoryURL.appendingPathComponent("sessions.json")
+    }
+
+    var promptHistoryURL: URL {
+        directoryURL.appendingPathComponent("prompt-history.json")
     }
 }
 
@@ -267,6 +272,46 @@ enum BotStore {
         var ids = loadSessionIDs(bot)
         ids.removeAll { $0 == sessionID }
         saveSessionIDs(ids, for: bot)
+    }
+
+    static func loadPromptHistory(_ bot: Bot, sessionID: String) -> [String] {
+        guard !sessionID.isEmpty,
+              let data = try? Data(contentsOf: bot.promptHistoryURL) else {
+            return []
+        }
+        return PromptHistory.decodeStore(data)[sessionID] ?? []
+    }
+
+    static func savePromptHistory(_ entries: [String], sessionID: String, for bot: Bot) {
+        guard !sessionID.isEmpty else { return }
+        try? FileManager.default.createDirectory(at: bot.directoryURL, withIntermediateDirectories: true)
+        var store = (try? Data(contentsOf: bot.promptHistoryURL)).map(PromptHistory.decodeStore) ?? [:]
+        let cleaned = PromptHistory.uniqued(entries)
+        if cleaned.isEmpty {
+            store.removeValue(forKey: sessionID)
+        } else {
+            store[sessionID] = cleaned
+        }
+        persistPromptHistory(store, for: bot)
+    }
+
+    static func forgetPromptHistory(sessionID: String, in bot: Bot) {
+        guard !sessionID.isEmpty,
+              let data = try? Data(contentsOf: bot.promptHistoryURL) else {
+            return
+        }
+        var store = PromptHistory.decodeStore(data)
+        guard store.removeValue(forKey: sessionID) != nil else { return }
+        persistPromptHistory(store, for: bot)
+    }
+
+    private static func persistPromptHistory(_ store: [String: [String]], for bot: Bot) {
+        if store.isEmpty {
+            try? FileManager.default.removeItem(at: bot.promptHistoryURL)
+            return
+        }
+        guard let data = try? JSONEncoder().encode(store) else { return }
+        try? data.write(to: bot.promptHistoryURL, options: .atomic)
     }
 
     private static func uniqued(_ ids: [String]) -> [String] {

@@ -82,7 +82,7 @@ struct BotEditorView: View {
                 Spacer()
                 Button("取消") { dismiss() }
                     .buttonStyle(.plain)
-                    .foregroundStyle(Theme.textMuted)
+                    .foregroundStyle(Theme.text)
                 Button("保存") {
                     persistDraft()
                     store.saveBot(bot, agents: agentsText)

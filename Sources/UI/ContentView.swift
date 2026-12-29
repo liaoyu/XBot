@@ -5,7 +5,11 @@ import XBotCore
 struct ContentView: View {
     @EnvironmentObject private var store: AppStore
     @StateObject private var flights = ImageFlightStore()
+    @Environment(\.openWindow) private var openWindow
     @State private var showingSessions = false
+    @State private var showingAutomations = false
+    @State private var showingAutomationComposer = false
+    @State private var editingAutomation: OCAutomation?
     @State private var confirmClearSessions = false
     @State private var imagePreview: ImagePreviewRequest?
 
@@ -86,6 +90,15 @@ struct ContentView: View {
                 Task { await store.clearConversations() }
             }
         }
+        .sheet(isPresented: $showingAutomationComposer, onDismiss: {
+            editingAutomation = nil
+        }) {
+            AutomationComposer(editing: editingAutomation)
+                .environmentObject(store)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .xbotReopenMainWindow)) { _ in
+            openWindow(id: "main")
+        }
     }
 
     private var header: some View {
@@ -99,6 +112,7 @@ struct ContentView: View {
             }
             .disabled(!store.connection.isReady || store.selectedBot == nil)
             sessionMenu
+            automationMenu
             headerIconButton("slider.horizontal.3", help: "编辑助手") {
                 store.editorBot = store.selectedBot
             }
@@ -165,6 +179,34 @@ struct ContentView: View {
         .accessibilityLabel(help)
     }
 
+    private var automationMenu: some View {
+        headerIconButton("alarm", help: "定时任务") {
+            showingAutomations.toggle()
+        }
+        .disabled(!store.connection.isReady || store.selectedBot == nil)
+        .overlay(alignment: .topTrailing) {
+            if store.activeAutomationCount > 0 {
+                Text(store.activeAutomationCount > 9 ? "9+" : "\(store.activeAutomationCount)")
+                    .font(.system(size: store.activeAutomationCount > 9 ? 7 : 8, weight: .bold).monospacedDigit())
+                    .foregroundStyle(Theme.onAccent)
+                    .frame(width: store.activeAutomationCount > 9 ? 16 : 12, height: 12)
+                    .background(Theme.accent, in: Capsule())
+                    .offset(x: 2, y: -2)
+                    .allowsHitTesting(false)
+            }
+        }
+        .popover(isPresented: $showingAutomations, arrowEdge: .bottom) {
+            AutomationPopover(
+                showingComposer: $showingAutomationComposer,
+                editing: $editingAutomation
+            )
+                .environmentObject(store)
+        }
+        .onChange(of: showingAutomationComposer) { _, showing in
+            if showing { showingAutomations = false }
+        }
+    }
+
     private var sessionMenu: some View {
         headerIconButton("clock", help: "对话历史") {
             showingSessions.toggle()
@@ -188,10 +230,11 @@ struct ContentView: View {
                 Divider().padding(.vertical, 4)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 2) {
-                        ForEach(store.sessions.prefix(20)) { session in
+                        ForEach(store.sessions) { session in
                             SessionHistoryRow(
                                 title: ChatLogic.displayTitle(for: session),
-                                selected: session.id == store.selectedSessionID
+                                selected: session.id == store.selectedSessionID,
+                                hasAutomation: store.automationSessionIDs.contains(session.id)
                             ) {
                                 store.selectSession(session)
                                 showingSessions = false
@@ -238,6 +281,7 @@ struct ContentView: View {
 private struct SessionHistoryRow: View {
     var title: String
     var selected: Bool
+    var hasAutomation = false
     var onSelect: () -> Void
     var onDelete: () -> Void
     @State private var hovering = false
@@ -245,12 +289,22 @@ private struct SessionHistoryRow: View {
     var body: some View {
         HStack(spacing: 8) {
             Button(action: onSelect) {
-                Text(title)
-                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .foregroundStyle(Theme.text)
-                    .contentShape(Rectangle())
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                        .lineLimit(1)
+                        .foregroundStyle(Theme.text)
+                    if hasAutomation {
+                        Image(systemName: "alarm")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Theme.textMuted)
+                            .layoutPriority(1)
+                            .help("这条对话绑了定时任务")
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             ZStack {
@@ -331,12 +385,14 @@ private struct WindowConfigurator: NSViewRepresentable {
     private func apply(_ view: NSView) {
         guard let window = view.window else { return }
         window.title = "XBot"
+        window.identifier = NSUserInterfaceItemIdentifier("main")
         window.styleMask.insert(.fullSizeContentView)
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.titlebarSeparatorStyle = .none
         window.toolbar = nil
         window.tabbingMode = .disallowed
+        window.isReleasedWhenClosed = false
         window.backgroundColor = Theme.NS.bg
         window.isMovableByWindowBackground = false
     }

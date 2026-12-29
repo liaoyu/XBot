@@ -67,6 +67,7 @@ struct ComposerView: View {
                 onSubmit: sendMessage,
                 onCollapse: { setEditing(false) },
                 onToggleEditing: toggleEditing,
+                onHistoryStep: { up, text in store.stepPromptHistory(up: up, text: text) },
                 onPasteAttachments: { store.pasteClipboardAttachments() },
                 onMeasuredHeight: { height in
                     guard abs(chatTextHeight - height) > 0.5 else { return }
@@ -174,10 +175,12 @@ struct ComposerView: View {
         }
         .onDisappear { removePasteMonitor() }
         .onChange(of: store.selectedBotID) { _, _ in
+            store.resetPromptRecall()
             setEditing(false)
             focusComposer()
         }
         .onChange(of: store.selectedSessionID) { _, _ in
+            store.resetPromptRecall()
             setEditing(false)
             focusComposer()
         }
@@ -355,6 +358,7 @@ private struct ComposerTextField: NSViewRepresentable {
     var onSubmit: () -> Void
     var onCollapse: () -> Void
     var onToggleEditing: () -> Void
+    var onHistoryStep: (Bool, String) -> String?
     var onPasteAttachments: () -> Bool
     var onMeasuredHeight: (CGFloat) -> Void
 
@@ -484,6 +488,9 @@ private struct ComposerTextField: NSViewRepresentable {
         }
         view.onToggleEditing = { [weak coordinator] in
             coordinator?.parent.onToggleEditing()
+        }
+        view.onHistoryStep = { [weak coordinator] up, text in
+            coordinator?.parent.onHistoryStep(up, text)
         }
     }
 
@@ -642,6 +649,7 @@ private final class ComposerNSTextView: NSTextView {
     var onSubmit: (() -> Void)?
     var onCollapse: (() -> Void)?
     var onToggleEditing: (() -> Void)?
+    var onHistoryStep: ((Bool, String) -> String?)?
     var newlineOnReturn = false
     var placeholder = "" {
         didSet {
@@ -738,6 +746,22 @@ private final class ComposerNSTextView: NSTextView {
             }
             super.keyDown(with: event)
             return
+        }
+
+        let isUp = event.keyCode == 126
+        let isDown = event.keyCode == 125
+        if (isUp || isDown), flags.isEmpty, selectedRange().length == 0 {
+            if let next = onHistoryStep?(isUp, string) {
+                if string != next {
+                    string = next
+                    let end = (string as NSString).length
+                    setSelectedRange(NSRange(location: end, length: 0))
+                    delegate?.textDidChange?(Notification(name: NSText.didChangeNotification, object: self))
+                    (enclosingScrollView as? ComposerHost)?.syncEditorSize()
+                    scrollRangeToVisible(selectedRange())
+                }
+                return
+            }
         }
 
         if isReturn {

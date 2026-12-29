@@ -324,4 +324,36 @@ enum MessageParsingTests {
             [ChatItem(id: "u1", kind: .user("hi"))]
         )
     }
+
+    static func parsesNestedMessageTime() throws {
+        let json = """
+        {
+          "data": [
+            {
+              "info": {
+                "id": "u1",
+                "role": "user",
+                "time": { "created": 1735372800, "updated": 1735376400 }
+              },
+              "parts": [{ "type": "text", "text": "hi" }]
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let items = MessageParsing.chatItems(fromJSON: json)
+        try expectEqual(items.count, 1)
+        try expectEqual(items[0].id, "u1")
+        try expectEqual(items[0].sentAt, Date(timeIntervalSince1970: 1_735_372_800))
+    }
+
+    static func parsesCodableMessageTime() throws {
+        let raw = OCRawMessage(
+            id: "a1",
+            type: "assistant",
+            content: [OCContentPart(type: "text", text: "ok")],
+            time: OCSessionTime(created: 1_735_372_800, updated: 1_735_373_000)
+        )
+        let item = MessageParsing.chatItem(from: raw)
+        try expectEqual(item?.sentAt, Date(timeIntervalSince1970: 1_735_372_800))
+    }
 }

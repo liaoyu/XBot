@@ -7,7 +7,7 @@ struct XBotApp: App {
     @StateObject private var store = AppStore()
 
     var body: some Scene {
-        WindowGroup {
+        WindowGroup("XBot", id: "main") {
             ContentView()
                 .environmentObject(store)
         }
@@ -58,6 +58,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        false
     }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        sender.activate(ignoringOtherApps: true)
+        if let window = sender.windows.first(where: { $0.identifier?.rawValue == "main" }) {
+            window.makeKeyAndOrderFront(nil)
+            return true
+        }
+        if !flag, let window = sender.windows.first(where: { $0.canBecomeMain }) {
+            window.makeKeyAndOrderFront(nil)
+            return true
+        }
+        NotificationCenter.default.post(name: .xbotReopenMainWindow, object: nil)
+        return true
+    }
+}
+
+extension Notification.Name {
+    static let xbotReopenMainWindow = Notification.Name("xbot.reopenMainWindow")
 }

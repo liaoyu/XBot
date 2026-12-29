@@ -34,13 +34,14 @@ public enum MessageParsing {
                 ChatItem(
                     id: raw.id,
                     kind: .user(userText(raw.text, parts: raw.content ?? [])),
-                    attachments: ChatLogic.attachments(from: raw.files)
+                    attachments: ChatLogic.attachments(from: raw.files),
+                    sentAt: raw.time?.createdDate
                 )
             ]
         case "compaction":
-            return [ChatItem(id: raw.id, kind: .compacted)]
+            return [ChatItem(id: raw.id, kind: .compacted, sentAt: raw.time?.createdDate)]
         case "assistant":
-            return assistantItems(id: raw.id, parts: raw.content ?? [])
+            return assistantItems(id: raw.id, parts: raw.content ?? [], sentAt: raw.time?.createdDate)
         default:
             return []
         }
@@ -58,6 +59,7 @@ public enum MessageParsing {
         }
         guard let id = raw["id"] as? String else { return [] }
         let type = (raw["type"] as? String) ?? (raw["role"] as? String) ?? ""
+        let sentAt = sentAt(from: raw)
         switch type {
         case "user":
             let parts = raw["content"] as? [[String: Any]] ?? raw["parts"] as? [[String: Any]] ?? []
@@ -65,14 +67,15 @@ public enum MessageParsing {
                 ChatItem(
                     id: id,
                     kind: .user(userText(raw["text"] as? String, parts: parts)),
-                    attachments: ChatLogic.attachments(from: raw["files"] as? [[String: Any]])
+                    attachments: ChatLogic.attachments(from: raw["files"] as? [[String: Any]]),
+                    sentAt: sentAt
                 )
             ]
         case "compaction":
-            return [ChatItem(id: id, kind: .compacted)]
+            return [ChatItem(id: id, kind: .compacted, sentAt: sentAt)]
         case "assistant":
             let parts = raw["content"] as? [[String: Any]] ?? raw["parts"] as? [[String: Any]] ?? []
-            return assistantItems(id: id, parts: parts)
+            return assistantItems(id: id, parts: parts, sentAt: sentAt)
         default:
             return []
         }
@@ -148,7 +151,18 @@ public enum MessageParsing {
         }.joined()
     }
 
-    private static func assistantItems(id: String, parts: [OCContentPart]) -> [ChatItem] {
+    public static func sentAt(from raw: [String: Any]) -> Date? {
+        if let time = raw["time"] as? [String: Any] {
+            return JSONValue.date(time["created"])
+                ?? JSONValue.date(time["completed"])
+                ?? JSONValue.date(time["updated"])
+        }
+        return JSONValue.date(raw["created"])
+            ?? JSONValue.date(raw["createdAt"])
+            ?? JSONValue.date(raw["timestamp"])
+    }
+
+    private static func assistantItems(id: String, parts: [OCContentPart], sentAt: Date? = nil) -> [ChatItem] {
         let text = parts.compactMap { part -> String? in
             guard part.type == "text" else { return nil }
             return part.text
@@ -168,17 +182,18 @@ public enum MessageParsing {
                         tools: tools,
                         thinking: "",
                         incomplete: ChatLogic.hasRunningTools(tools)
-                    )
+                    ),
+                    sentAt: sentAt
                 )
             )
         }
         if compacted {
-            items.append(ChatItem(id: "\(id)-compacted", kind: .compacted))
+            items.append(ChatItem(id: "\(id)-compacted", kind: .compacted, sentAt: sentAt))
         }
         return items
     }
 
-    private static func assistantItems(id: String, parts: [[String: Any]]) -> [ChatItem] {
+    private static func assistantItems(id: String, parts: [[String: Any]], sentAt: Date? = nil) -> [ChatItem] {
         let text = parts.compactMap { part -> String? in
             guard (part["type"] as? String) == "text" else { return nil }
             return part["text"] as? String
@@ -202,12 +217,13 @@ public enum MessageParsing {
                         tools: tools,
                         thinking: "",
                         incomplete: ChatLogic.hasRunningTools(tools)
-                    )
+                    ),
+                    sentAt: sentAt
                 )
             )
         }
         if compacted {
-            items.append(ChatItem(id: "\(id)-compacted", kind: .compacted))
+            items.append(ChatItem(id: "\(id)-compacted", kind: .compacted, sentAt: sentAt))
         }
         return items
     }

@@ -493,6 +493,48 @@ enum ChatLogicTests {
         try expectEqual(ChatLogic.recentTimeLabel(date(2026, 12, 4, 9, 5), now: monday, calendar: calendar), "12月4日")
     }
 
+    static func messageTimeLabelKeepsClock() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = Locale(identifier: "zh_CN")
+        calendar.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+        calendar.firstWeekday = 2
+
+        func date(_ year: Int, _ month: Int, _ day: Int, _ hour: Int = 9, _ minute: Int = 5) -> Date {
+            calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
+        }
+
+        let now = date(2026, 12, 4, 15, 32)
+        try expectEqual(ChatLogic.messageTimeLabel(date(2026, 12, 4, 9, 5), now: now, calendar: calendar), "09:05")
+        try expectEqual(ChatLogic.messageTimeLabel(date(2026, 12, 3, 23, 50), now: now, calendar: calendar), "昨天 23:50")
+        try expectEqual(ChatLogic.messageTimeLabel(date(2026, 11, 20, 8, 0), now: now, calendar: calendar), "11月20日 08:00")
+        try expectEqual(ChatLogic.messageTimeLabel(date(2025, 3, 5, 8, 0), now: now, calendar: calendar), "2025/3/5 08:00")
+    }
+
+    static func collapseKeepsSentAt() throws {
+        let sent = Date(timeIntervalSince1970: 1_735_372_800)
+        let items = [
+            ChatItem(
+                id: "t1",
+                kind: .assistant(
+                    text: "looking",
+                    tools: [ToolItem(id: "tool-1", name: "read", status: "completed", detail: "file.md")],
+                    thinking: "",
+                    incomplete: false
+                ),
+                sentAt: sent
+            ),
+            ChatItem(
+                id: "a1",
+                kind: .assistant(text: "done", tools: [], thinking: "", incomplete: false),
+                sentAt: Date(timeIntervalSince1970: 1_735_373_000)
+            ),
+        ]
+        let collapsed = ChatLogic.collapseExecutions(items)
+        try expectEqual(collapsed.count, 2)
+        try expectEqual(collapsed[0].sentAt, sent)
+        try expectEqual(collapsed[1].sentAt, Date(timeIntervalSince1970: 1_735_373_000))
+    }
+
     static func collapseHidesQuestionTools() throws {
         let items = [
             ChatItem(

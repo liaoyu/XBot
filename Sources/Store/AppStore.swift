@@ -32,12 +32,15 @@ final class AppStore: ObservableObject {
     @Published var selectedModel: OCModel? {
         didSet { Self.persistModel(selectedModel) }
     }
+    @Published var automations: [UUID: [OCAutomation]] = [:]
+    @Published var isLoadingAutomations = false
+    @Published var automationError: String?
 
     private static let appearanceKey = "xbot.appearance"
     private static let railWidthKey = "xbot.railWidth"
     private static let modelKey = "xbot.model"
 
-    private var client: OpenCodeClient?
+    var client: OpenCodeClient?
     private let events = EventStream()
     private var reconnectTask: Task<Void, Never>?
     private var userPickedBot = false
@@ -76,6 +79,16 @@ final class AppStore: ObservableObject {
     var pendingForm: OCForm? { currentChat.pendingForm }
     var hasPendingForm: Bool { pendingForm != nil }
     var contentRevision: UInt64 { snapshot().revision }
+    var currentAutomations: [OCAutomation] {
+        guard let id = selectedBotID else { return [] }
+        return automations[id] ?? []
+    }
+    var activeAutomationCount: Int {
+        currentAutomations.filter { $0.status == .active || $0.running }.count
+    }
+    var automationSessionIDs: Set<String> {
+        AutomationLogic.boundSessionIDs(currentAutomations)
+    }
 
     var composerBinding: Binding<String> {
         Binding(
@@ -199,6 +212,7 @@ final class AppStore: ObservableObject {
             if let id = selectedBotID {
                 await refreshSessions(for: id, token: bumpLoad(id))
             }
+            await refreshAutomations()
         } catch {
             guard token == connectGeneration else { return }
             if OpenCodeService.findBinary() == nil {
@@ -216,7 +230,10 @@ final class AppStore: ObservableObject {
         errorMessage = nil
         beginHistoryLoad(botID: bot.id)
         let token = bumpLoad(bot.id)
-        Task { await refreshSessions(for: bot.id, token: token) }
+        Task {
+            await refreshSessions(for: bot.id, token: token)
+            await refreshAutomations(for: bot.id)
+        }
     }
 
     func openConversation(botID: UUID, sessionID: String) {
@@ -310,6 +327,7 @@ final class AppStore: ObservableObject {
         bots = Self.ranked(bots)
         BotStore.save(bots)
         chats[bot.id] = nil
+        automations[bot.id] = nil
         if selectedBotID == bot.id {
             invalidateChatSnapshot()
         }
@@ -321,8 +339,10 @@ final class AppStore: ObservableObject {
         let nextID = selectedBotID
         Task {
             await purgeOpenCodeSessions(ids: Array(sessionIDs), directory: directory)
+            await purgeAutomations(directory: directory)
             if let nextID {
                 await refreshSessions(for: nextID, token: bumpLoad(nextID))
+                await refreshAutomations(for: nextID)
             }
         }
     }
@@ -520,6 +540,7 @@ final class AppStore: ObservableObject {
         } else {
             updatePreview(for: botID)
         }
+        await deleteAutomations(boundTo: [session.id], botID: botID)
     }
 
     func clearConversations() async {
@@ -533,10 +554,12 @@ final class AppStore: ObservableObject {
         }
         await startNewConversation()
         var firstError: String?
+        var deletedIDs = Set<String>()
         for session in sessions {
             do {
                 try await client.deleteSession(sessionID: session.id)
                 forgetSession(session.id, botID: botID)
+                deletedIDs.insert(session.id)
             } catch {
                 if firstError == nil {
                     firstError = error.localizedDescription
@@ -545,13 +568,14 @@ final class AppStore: ObservableObject {
         }
         mutateChat(botID: botID) { chat in
             chat.sessions.removeAll { session in
-                sessions.contains { $0.id == session.id }
+                deletedIDs.contains(session.id)
             }
         }
         if let firstError {
             errorMessage = firstError
         }
         updatePreview(for: botID)
+        await deleteAutomations(boundTo: deletedIDs, botID: botID)
     }
 
     func refreshPreviews(applyDefaultSelection: Bool = false) async {
@@ -629,14 +653,15 @@ final class AppStore: ObservableObject {
         let files = currentChat.draftAttachments
         guard !text.isEmpty || !files.isEmpty, let client, let bot = selectedBot else { return }
         guard chats[bot.id]?.isSending != true, chats[bot.id]?.pendingForm == nil else { return }
-        clearComposerDraft()
+        recordPromptAndClearComposer()
         errorMessage = nil
 
         do {
             let title = ChatLogic.sessionTitle(text: text, files: files)
             let sessionID = try await ensureSession(client: client, bot: bot, title: title)
+            persistPromptHistory(botID: bot.id, sessionID: sessionID)
             mutateChat(botID: bot.id) { chat in
-                chat.messages.append(ChatItem(id: UUID().uuidString, kind: .user(text), attachments: files))
+                chat.messages.append(ChatItem(id: UUID().uuidString, kind: .user(text), attachments: files, sentAt: Date()))
             }
             updatePreview(for: bot.id)
             touch(bot.id, at: Date())
@@ -718,7 +743,7 @@ final class AppStore: ObservableObject {
         }
     }
 
-    private func ensureSession(client: OpenCodeClient, bot: Bot, title: String) async throws -> String {
+    func ensureSession(client: OpenCodeClient, bot: Bot, title: String) async throws -> String {
         if let existing = chats[bot.id]?.sessionID {
             rememberSession(existing, botID: bot.id)
             persistPrefersNewConversation(false, for: bot.id)
@@ -742,6 +767,24 @@ final class AppStore: ObservableObject {
         mutateChat(botID: bot.id) { chat in
             chat.sessionID = session.id
             chat.prefersNewConversation = false
+            if chat.sessions.contains(where: { $0.id == session.id }) {
+                chat.sessions = chat.sessions.map { $0.id == session.id ? session : $0 }
+            } else {
+                chat.sessions.insert(session, at: 0)
+            }
+            chat.sessions = ChatLogic.adoptingTitle(chat.sessions, id: session.id, proposed: title)
+        }
+        return session.id
+    }
+
+    func createAutomationSession(client: OpenCodeClient, bot: Bot, title: String) async throws -> String {
+        let session = try await client.createSession(
+            directory: bot.directoryPath,
+            title: nil,
+            model: selectedModel
+        )
+        rememberSession(session.id, botID: bot.id)
+        mutateChat(botID: bot.id) { chat in
             if chat.sessions.contains(where: { $0.id == session.id }) {
                 chat.sessions = chat.sessions.map { $0.id == session.id ? session : $0 }
             } else {
@@ -973,6 +1016,9 @@ final class AppStore: ObservableObject {
     }
 
     private func handleEvent(type: String, data: [String: Any]) {
+        if handleAutomationEvent(type: type, data: data) {
+            return
+        }
         if type == "permission.asked" {
             if let sessionID = data["sessionID"] as? String,
                let requestID = data["id"] as? String {
@@ -1003,18 +1049,24 @@ final class AppStore: ObservableObject {
         }
 
         if type == "session.renamed" || type == "session.created" || type == "session.updated" || type == "session.moved" {
-            if let sessionID = ChatLogic.eventSessionID(from: data) ?? data["sessionID"] as? String,
-               let botID = owner(for: sessionID) {
-                rememberSession(sessionID, botID: botID)
-                if let title = ChatLogic.eventSessionTitle(from: data),
-                   !ChatLogic.isPlaceholderTitle(title) {
-                    mutateChat(botID: botID) { chat in
-                        chat.sessions = ChatLogic.renaming(chat.sessions, id: sessionID, title: title)
+            if let sessionID = ChatLogic.eventSessionID(from: data) ?? data["sessionID"] as? String {
+                let botID = owner(for: sessionID)
+                    ?? ChatLogic.eventDirectory(from: data).flatMap { owner(forDirectory: $0) }
+                if let botID {
+                    rememberSession(sessionID, botID: botID)
+                    if let title = ChatLogic.eventSessionTitle(from: data),
+                       !ChatLogic.isPlaceholderTitle(title) {
+                        mutateChat(botID: botID) { chat in
+                            chat.sessions = ChatLogic.renaming(chat.sessions, id: sessionID, title: title)
+                        }
                     }
-                }
-                if type == "session.moved" {
-                    let token = bumpLoad(botID)
-                    Task { await refreshSessions(for: botID, token: token) }
+                    if type == "session.moved" {
+                        let token = bumpLoad(botID)
+                        Task { await refreshSessions(for: botID, token: token) }
+                    }
+                    if type == "session.created" {
+                        Task { await refreshAutomations(for: botID) }
+                    }
                 }
             }
             Task { await refreshPreviews() }
@@ -1110,6 +1162,7 @@ final class AppStore: ObservableObject {
                     draftPreview: draftPreview,
                     outcome: outcome
                 )
+                await refreshAutomations(for: botID)
             }
         default:
             break
@@ -1270,16 +1323,61 @@ final class AppStore: ObservableObject {
     private func setComposer(_ text: String) {
         guard let botID = selectedBotID else { return }
         mutateChat(botID: botID, affectsTranscript: false) { chat in
+            PromptHistory.noteComposerChange(text, recall: &chat.promptRecall)
             chat.composer = text
         }
     }
 
-    private func clearComposerDraft() {
+    func resetPromptRecall() {
         guard let botID = selectedBotID else { return }
         mutateChat(botID: botID, affectsTranscript: false) { chat in
+            chat.promptRecall = PromptRecall()
+        }
+    }
+
+    /// Returns the composer text after handling ↑/↓. `nil` means the arrow should move the caret.
+    func stepPromptHistory(up: Bool, text: String) -> String? {
+        guard let botID = selectedBotID else { return nil }
+        var next: String?
+        mutateChat(botID: botID, affectsTranscript: false) { chat in
+            guard let applied = PromptHistory.applyArrow(
+                up: up,
+                composer: text,
+                entries: chat.promptHistory,
+                recall: chat.promptRecall
+            ) else { return }
+            chat.composer = applied.text
+            chat.promptRecall = applied.recall
+            next = applied.text
+        }
+        return next
+    }
+
+    private func recordPromptAndClearComposer() {
+        guard let botID = selectedBotID else { return }
+        var persist: (sessionID: String, entries: [String])?
+        mutateChat(botID: botID, affectsTranscript: false) { chat in
+            _ = PromptHistory.record(chat.composer, into: &chat.promptHistory)
             chat.composer = ""
             chat.draftAttachments = []
+            chat.promptRecall = PromptRecall()
+            if let sessionID = chat.sessionID, !sessionID.isEmpty {
+                persist = (sessionID, chat.promptHistory)
+            }
         }
+        if let persist, let bot = bots.first(where: { $0.id == botID }) {
+            BotStore.savePromptHistory(persist.entries, sessionID: persist.sessionID, for: bot)
+        }
+    }
+
+    private func persistPromptHistory(botID: UUID, sessionID: String) {
+        guard !sessionID.isEmpty else { return }
+        var entries: [String] = []
+        mutateChat(botID: botID, affectsTranscript: false) { chat in
+            entries = chat.promptHistory
+        }
+        guard let bot = bots.first(where: { $0.id == botID }) else { return }
+        BotStore.savePromptHistory(entries, sessionID: sessionID, for: bot)
     }
 
     private func appendDraftAttachments(_ files: [ChatAttachment]) {
@@ -1358,11 +1456,13 @@ final class AppStore: ObservableObject {
         )
     }
 
-    private func mutateChat(botID: UUID, affectsTranscript: Bool = true, _ body: (inout BotChat) -> Void) {
+    func mutateChat(botID: UUID, affectsTranscript: Bool = true, _ body: (inout BotChat) -> Void) {
         var chat = chats[botID] ?? BotChat(
             prefersNewConversation: bots.first(where: { $0.id == botID })?.prefersNewConversation == true
         )
+        hydratePromptHistory(botID: botID, chat: &chat)
         body(&chat)
+        hydratePromptHistory(botID: botID, chat: &chat)
         chats[botID] = chat
         if selectedBotID == botID {
             if affectsTranscript {
@@ -1380,6 +1480,32 @@ final class AppStore: ObservableObject {
         }
     }
 
+    private func hydratePromptHistory(botID: UUID, chat: inout BotChat) {
+        let key = chat.sessionID
+        if chat.promptHistoryKey != key {
+            let previous = chat.promptHistory
+            let previousKey = chat.promptHistoryKey
+            chat.promptHistoryKey = key
+            chat.promptRecall = PromptRecall()
+            if let key, !key.isEmpty, previousKey == nil, !previous.isEmpty {
+                chat.promptHistory = previous
+            } else if let key, !key.isEmpty {
+                chat.promptHistory = bots.first(where: { $0.id == botID }).map {
+                    BotStore.loadPromptHistory($0, sessionID: key)
+                } ?? []
+            } else {
+                chat.promptHistory = []
+            }
+        }
+        guard let key, !key.isEmpty, chat.promptHistory.isEmpty else { return }
+        let seeded = PromptHistory.seed(from: chat.messages)
+        guard !seeded.isEmpty else { return }
+        chat.promptHistory = seeded
+        if let bot = bots.first(where: { $0.id == botID }) {
+            BotStore.savePromptHistory(seeded, sessionID: key, for: bot)
+        }
+    }
+
     private func hydrateSessionOwners() {
         for bot in bots {
             for sessionID in BotStore.loadSessionIDs(bot) where sessionOwners[sessionID] == nil {
@@ -1388,7 +1514,7 @@ final class AppStore: ObservableObject {
         }
     }
 
-    private func rememberSession(_ sessionID: String, botID: UUID) {
+    func rememberSession(_ sessionID: String, botID: UUID) {
         guard !sessionID.isEmpty else { return }
         sessionOwners[sessionID] = botID
         if let bot = bots.first(where: { $0.id == botID }) {
@@ -1396,10 +1522,11 @@ final class AppStore: ObservableObject {
         }
     }
 
-    private func forgetSession(_ sessionID: String, botID: UUID) {
+    func forgetSession(_ sessionID: String, botID: UUID) {
         sessionOwners[sessionID] = nil
         if let bot = bots.first(where: { $0.id == botID }) {
             BotStore.forgetSession(sessionID, in: bot)
+            BotStore.forgetPromptHistory(sessionID: sessionID, in: bot)
         }
     }
 
@@ -1443,6 +1570,7 @@ final class AppStore: ObservableObject {
         } else {
             updatePreview(for: botID)
         }
+        Task { await deleteAutomations(boundTo: [sessionID], botID: botID) }
     }
 
     private func purgeOpenCodeSessions(ids: [String], directory: String) async {
@@ -1493,7 +1621,7 @@ final class AppStore: ObservableObject {
         )
     }
 
-    private func owner(for sessionID: String) -> UUID? {
+    func owner(for sessionID: String) -> UUID? {
         if let owner = sessionOwners[sessionID] { return owner }
         if currentChat.sessionID == sessionID { return selectedBotID }
         for (botID, chat) in chats {

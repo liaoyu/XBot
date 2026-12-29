@@ -68,7 +68,15 @@ public struct OCSessionTime: Equatable {
     public var updated: Double?
 
     public var date: Date? {
-        guard let raw = updated ?? created else { return nil }
+        Self.decodeDate(updated ?? created)
+    }
+
+    public var createdDate: Date? {
+        Self.decodeDate(created ?? updated)
+    }
+
+    private static func decodeDate(_ raw: Double?) -> Date? {
+        guard let raw else { return nil }
         let seconds = raw > 10_000_000_000 ? raw / 1000 : raw
         return Date(timeIntervalSince1970: seconds)
     }
@@ -123,19 +131,22 @@ public struct OCRawMessage: Decodable, Identifiable, Equatable {
     public var text: String?
     public var content: [OCContentPart]?
     public var files: [OCRawFile]?
+    public var time: OCSessionTime?
 
     public init(
         id: String,
         type: String,
         text: String? = nil,
         content: [OCContentPart]? = nil,
-        files: [OCRawFile]? = nil
+        files: [OCRawFile]? = nil,
+        time: OCSessionTime? = nil
     ) {
         self.id = id
         self.type = type
         self.text = text
         self.content = content
         self.files = files
+        self.time = time
     }
 }
 
@@ -263,11 +274,13 @@ public struct ChatItem: Identifiable, Equatable {
     public var id: String
     public var kind: Kind
     public var attachments: [ChatAttachment]
+    public var sentAt: Date?
 
-    public init(id: String, kind: Kind, attachments: [ChatAttachment] = []) {
+    public init(id: String, kind: Kind, attachments: [ChatAttachment] = [], sentAt: Date? = nil) {
         self.id = id
         self.kind = kind
         self.attachments = attachments
+        self.sentAt = sentAt
     }
 
     public enum Kind: Equatable {
@@ -438,6 +451,7 @@ public struct OpenCodeError: LocalizedError {
     }
 
     public var isNotFound: Bool { statusCode == 404 }
+    public var isForbidden: Bool { statusCode == 403 }
 }
 
 public struct MessagePage {
@@ -457,5 +471,150 @@ public enum JSONValue {
 
     public static func string(_ dict: [String: Any], _ key: String) -> String? {
         dict[key] as? String
+    }
+
+    public static func number(_ value: Any?) -> Double? {
+        if let value = value as? Double { return value }
+        if let value = value as? Int { return Double(value) }
+        if let value = value as? Int64 { return Double(value) }
+        if let value = value as? NSNumber { return value.doubleValue }
+        return nil
+    }
+
+    public static func date(_ value: Any?) -> Date? {
+        guard let raw = number(value) else { return nil }
+        let seconds = raw > 10_000_000_000 ? raw / 1000 : raw
+        return Date(timeIntervalSince1970: seconds)
+    }
+}
+
+public struct OCAutomation: Identifiable, Equatable {
+    public var id: String
+    public var name: String
+    public var sessionID: String?
+    public var directory: String
+    public var status: OCAutomationStatus
+    public var trigger: OCAutomationTrigger
+    public var action: OCAutomationAction
+    public var tz: String
+    public var runCount: Int
+    public var nextDueAt: Date?
+    public var lastRunAt: Date?
+    public var lastOutcome: OCAutomationOutcome?
+    public var lastOutput: String?
+    public var running: Bool
+    public var expiresAt: Date?
+
+    public init(
+        id: String,
+        name: String,
+        sessionID: String? = nil,
+        directory: String,
+        status: OCAutomationStatus,
+        trigger: OCAutomationTrigger,
+        action: OCAutomationAction,
+        tz: String = "",
+        runCount: Int = 0,
+        nextDueAt: Date? = nil,
+        lastRunAt: Date? = nil,
+        lastOutcome: OCAutomationOutcome? = nil,
+        lastOutput: String? = nil,
+        running: Bool = false,
+        expiresAt: Date? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.sessionID = sessionID
+        self.directory = directory
+        self.status = status
+        self.trigger = trigger
+        self.action = action
+        self.tz = tz
+        self.runCount = runCount
+        self.nextDueAt = nextDueAt
+        self.lastRunAt = lastRunAt
+        self.lastOutcome = lastOutcome
+        self.lastOutput = lastOutput
+        self.running = running
+        self.expiresAt = expiresAt
+    }
+}
+
+public enum OCAutomationStatus: String, Equatable {
+    case active
+    case paused
+    case done
+}
+
+public enum OCAutomationOutcome: String, Equatable {
+    case fired
+    case late
+    case skipped
+    case disabled
+    case failed
+    case expired
+}
+
+public enum OCAutomationTrigger: Equatable {
+    case at(String)
+    case every(String)
+    case cron(String)
+    case event(server: String, name: String)
+}
+
+public enum OCAutomationAction: Equatable {
+    case prompt(String, sessionID: String?)
+    case code(String)
+    case shell(String)
+}
+
+public struct AutomationDraft: Equatable {
+    public var name = ""
+    public var prompt = ""
+    public var schedule: AutomationSchedule = .once
+    public var at = Date().addingTimeInterval(3600)
+    public var hour = 9
+    public var minute = 0
+    public var everyAmount = 1
+    public var everyUnit: AutomationEveryUnit = .hours
+    public var cron = "0 9 * * 1-5"
+    public var bindCurrentSession = false
+
+    public init() {}
+}
+
+public enum AutomationSchedule: String, CaseIterable, Identifiable, Equatable {
+    case once
+    case daily
+    case weekdays
+    case every
+    case cron
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .once: return "一次"
+        case .daily: return "每天"
+        case .weekdays: return "工作日"
+        case .every: return "每隔"
+        case .cron: return "Cron"
+        }
+    }
+}
+
+public enum AutomationEveryUnit: String, CaseIterable, Identifiable, Equatable {
+    case minutes
+    case hours
+    case days
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .minutes: return "分钟"
+        case .hours: return "小时"
+        case .days: return "天"
+        }
     }
 }

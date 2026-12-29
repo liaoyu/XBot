@@ -150,6 +150,7 @@ private struct JumpToBottomButton: View {
 private struct MessageRow: View, Equatable {
     var item: ChatItem
     var showWorking: Bool
+    @State private var hovering = false
 
     var body: some View {
         switch item.kind {
@@ -166,10 +167,9 @@ private struct MessageRow: View, Equatable {
                             .padding(.vertical, 10)
                             .background(Theme.surfaceRaised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
-                    if !text.isEmpty {
-                        CopyButton(text: text)
-                    }
+                    messageMeta(copy: text)
                 }
+                .onHover { hovering = $0 }
             }
         case .assistant(let text, let tools, let thinking, let incomplete):
             VStack(alignment: .leading, spacing: 10) {
@@ -193,10 +193,32 @@ private struct MessageRow: View, Equatable {
         }
     }
 
+    @ViewBuilder
+    private func messageMeta(copy: String) -> some View {
+        let stamp = item.sentAt.map { ChatLogic.messageTimeLabel($0) }
+        if !copy.isEmpty || (stamp != nil && hovering) {
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                if let stamp, hovering {
+                    Text(stamp)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textMuted)
+                        .accessibilityLabel("发送于 \(stamp)")
+                }
+                if !copy.isEmpty {
+                    CopyButton(text: copy)
+                }
+            }
+            .frame(height: 22, alignment: .trailing)
+            .animation(.easeOut(duration: 0.12), value: hovering)
+        }
+    }
+
     static func == (lhs: MessageRow, rhs: MessageRow) -> Bool {
         lhs.showWorking == rhs.showWorking
             && lhs.item.id == rhs.item.id
             && lhs.item.attachments == rhs.item.attachments
+            && lhs.item.sentAt == rhs.item.sentAt
             && kindsMatch(lhs.item.kind, rhs.item.kind)
     }
 
